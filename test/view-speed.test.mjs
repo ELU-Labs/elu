@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { project, git, temp } from './helpers.mjs';
 import { repository, currentBranch, git as runGit } from '../lib/git.mjs';
-import { projectSnapshot, dashboardSnapshot, registerProject } from '../lib/projects.mjs';
+import { activity, projectSnapshot, dashboardSnapshot, registerProject } from '../lib/projects.mjs';
 import { saveTask } from '../lib/state.mjs';
 
 // Records every Git process the code starts, then runs the real Git.
@@ -71,4 +71,48 @@ test('the branch read from HEAD matches Git for checkouts, worktrees and detache
   git(linked, ['checkout', '--detach']);
   assert.equal(currentBranch(linked), git(linked, ['branch', '--show-current']));
   assert.equal(currentBranch(linked), '');
+});
+
+// 2026-11-28: the app and the peer daemon of a computer with one long session (3,518 runs)
+// each spent a core: the newest activity looked up each log's run among all the runs (millions
+// of comparisons) and checked every log, on every draw (350 ms) and every look (2 s).
+test("the newest activity of a session with thousands of runs looks at each run a few times and reads only the logs it shows", t => {
+  countGit(t); const p = project(t), repo = repository(p.root);
+  const { task } = conversation(repo, 1, 'First reply'), dir = path.dirname(task.runs[0].logFile), count = 2000;
+  const runs = Array.from({ length: count }, (_, n) => {
+    const logFile = path.join(dir, `bot-${n}.log`);
+    fs.writeFileSync(logFile, `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `run ${n}` }] } })}\n`);
+    return { role: n % 2 ? 'bot:reviewer' : 'lead', vendor: 'claude', logFile, code: 0, at: new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString() };
+  });
+  // The first run that names a log is its run, as before: a second one naming it changes nothing.
+  runs.push({ ...runs[count - 1], role: 'bot:other', at: runs[count - 1].at });
+  let reads = 0;
+  const counted = new Proxy(runs, { get(target, key, receiver) { if (typeof key === 'string' && /^\d+$/.test(key)) reads++; return Reflect.get(target, key, receiver); } });
+  const touched = new Set(), real = fs.lstatSync, realOpen = fs.openSync;
+  const note = file => { const name = path.basename(String(file)); if (/^bot-[0-9]+\.log$/.test(name)) touched.add(name); };
+  t.mock.method(fs, 'lstatSync', function (file, ...rest) { note(file); return real.call(this, file, ...rest); });
+  t.mock.method(fs, 'openSync', function (file, ...rest) { note(file); return realOpen.call(this, file, ...rest); });
+  const rows = activity(repo, [{ ...task, runs: counted }], 100);
+  assert.equal(rows.length, 100);
+  assert.ok(touched.size <= 100, `only the logs of the rows shown are read (${touched.size} of ${count})`);
+  assert.ok(touched.has('bot-1999.log') && touched.has('bot-1900.log') && !touched.has('bot-1899.log'));
+  assert.equal(rows.at(-1).text, '@reviewer: run 1999', 'the newest log, under its first run');
+  assert.equal(rows.at(-2).text, 'model: run 1998');
+  assert.ok(reads < 10 * runs.length, `each run is looked at a few times, not once per log (${reads} reads of ${runs.length} runs)`);
+});
+
+// 2026-11-28: the same app spent much of what was left on finding each session's files from
+// the root again (every folder on the way checked for a link), five times a session, on every draw.
+test('a redraw of a project with many sessions checks a few paths for each, not every folder from the root for each of its files', t => {
+  countGit(t); const p = project(t), repo = repository(p.root), count = 40;
+  for (let id = 1; id <= count; id++) conversation(repo, id, `reply ${id}`);
+  projectSnapshot(repo);
+  let checks = 0; const real = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', function (...args) { checks++; return real.apply(this, args); });
+  const shown = projectSnapshot(repo);
+  assert.equal(shown.tasks.length, count);
+  assert.ok(checks < 20 * count, `${checks} checks for ${count} sessions`);
+  // A session's name, saved beside its record, still shows at the next draw.
+  fs.writeFileSync(path.join(repo.state, 'tasks', '7', 'name.json'), JSON.stringify({ owner: 'Renamed chat' }));
+  assert.equal(projectSnapshot(repo).tasks.find(task => task.id === '7').title, 'Renamed chat');
 });

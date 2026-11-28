@@ -29,7 +29,8 @@ import { peerFile } from '../lib/peer/paths.mjs';
 import { teamPath } from '../lib/peer/roster.mjs';
 import { readTask, saveTask, setTitle, taskDir, taskPlace, taskTitle, tasks } from '../lib/state.mjs';
 import { saveSchedule, runScheduleNow, parseWhen, pauseSchedule, removeSchedule } from '../lib/schedules.mjs';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { projectFolder } from '../lib/workspace.mjs';
 import { projectSnapshot, registerProject, registeredProjects, sessionModel } from '../lib/projects.mjs';
 import { localRepos, saveLocalRepos } from '../lib/peer/cards.mjs';
@@ -2558,4 +2559,56 @@ test('a new goal of any length with any number of objectives is taken by the Tas
   const plan = withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id))?.plan;
   assert.ok(plan, 'its Task came');
   assert.ok(plan.goal === goal, 'the whole goal'); assert.deepEqual(plan.objectives, objectives); assert.deepEqual(plan.met, [1, 12]);
+});
+
+// 2026-11-28: a computer whose one long session (a 15.7 MB record, 3,518 runs) was followed from
+// the owner's other computer under two ids spent a core: each look, every 2 s for each id,
+// parsed the whole record again and read the diff again, though neither had changed.
+test('a long session followed from my other computer by two ids is looked at every tick without its record parsed again or its diff read twice, and a change shows at the next look', async t => {
+  const { team, laptop, devbox } = machines(t);
+  const project = withHome(devbox.home, () => { const project = registeredProject(t); saveTeamAccess(team.teamId, { root: project.root }); shareProjects(devbox.identity.key, laptop.identity.key); return project; });
+  withHome(laptop.home, () => { shareProjects(laptop.identity.key, devbox.identity.key); });
+  const toHost = connection(laptop.identity.key), hostCtx = context(devbox.identity, { [laptop.identity.key]: toHost });
+  const host = hostMethods(hostCtx);
+  const toViewer = connection(devbox.identity.key), viewCtx = context(laptop.identity, { [devbox.identity.key]: toViewer });
+  toViewer.request = (method, params) => withHome(devbox.home, () => host[method](params, toHost));
+  const started = await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteStart', to: devbox.identity.key, text: 'Make coupons upper case', permissions: 'ask' }));
+  const record = withHome(devbox.home, () => {
+    const { repo } = liveTask(project.root, { id: '1', goal: 'Make coupons upper case', state: 'running' });
+    const [request] = pendingRequests(project.root); updateRequest(project.root, request.id, { state: 'running', taskId: '1' });
+    // A long session: 600 runs of its bots, each with its log.
+    const task = readTask(repo, '1'), dir = taskDir(repo, '1');
+    task.runs = Array.from({ length: 600 }, (_, n) => { const logFile = path.join(dir, `bot-${n}.log`); fs.writeFileSync(logFile, `${JSON.stringify({ type: 'item.completed', item: { id: `i${n}`, type: 'agent_message', text: `Run ${n}.` } })}\n`); return { role: 'bot:reviewer', vendor: 'codex', logFile, code: 0, startedAt: new Date(Date.now() - 60000).toISOString(), at: new Date(Date.now() - 60000 + n).toISOString() }; });
+    saveTask(repo, task);
+    hostTick(hostCtx);
+    // The same session followed by a second id, as a handoff and a start of mine can both follow it.
+    const first = JSON.parse(fs.readFileSync(peerFile('remote', 'host', `${started.id}.json`), 'utf8')), second = { ...first, id: crypto.randomUUID(), seq: 0, seen: {} };
+    delete second.diffAt; delete second.diffMark; delete second.diffSize;
+    fs.writeFileSync(peerFile('remote', 'host', `${second.id}.json`), JSON.stringify(second));
+    return { repo, file: path.join(dir, 'task.json'), second: second.id };
+  });
+  // What each tick reads: the session's record, and Git asked for its diff.
+  const parsed = [], diffs = [], realRead = fs.readFileSync, realSpawn = childProcess.spawnSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) { if (String(file) === record.file) parsed.push(file); return realRead.call(this, file, ...rest); });
+  childProcess.spawnSync = (bin, args, ...rest) => { if (Array.isArray(args) && args.includes('diff') && args.includes('--find-renames')) diffs.push(args); return realSpawn(bin, args, ...rest); };
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawnSync = realSpawn; syncBuiltinESMExports(); });
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events').flatMap(([, params]) => params.items);
+  let before = events().length;
+  withHome(devbox.home, () => { for (let tick = 0; tick < 3; tick++) hostTick(hostCtx); });
+  assert.equal(diffs.length, 0, 'the diff read for the first id lately serves the second');
+  assert.deepEqual(parsed, [], 'the record is not parsed again while it stays the same');
+  const shown = events().slice(before).find(item => item.id === record.second);
+  assert.ok(shown, 'the second id is looked at too');
+  const runs = shown.events.filter(event => event.type === 'run');
+  assert.equal(runs.length, 20, 'the newest 20 runs go, as before');
+  assert.ok(shown.events.some(event => event.type === 'act' && /Run 599\./.test(JSON.stringify(event))), 'with the newest run\'s step');
+  assert.ok(shown.events.some(event => event.type === 'diff'), 'its diff goes to the second id');
+  // A message saved there shows at the next look, under both ids, from one read of the record.
+  withHome(devbox.home, () => { const task = readTask(record.repo, '1'); task.messages.push({ at: new Date().toISOString(), text: 'Also lower case' }); saveTask(record.repo, task); });
+  before = events().length; parsed.length = 0;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  assert.equal(parsed.length, 1, 'read once for both ids');
+  const now = events().slice(before);
+  for (const id of [started.id, record.second]) assert.ok(now.find(item => item.id === id)?.events.some(event => event.type === 'entry' && event.text === 'Also lower case'), `the new message goes to ${id === started.id ? 'the first' : 'the second'} id`);
 });
