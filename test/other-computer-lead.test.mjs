@@ -170,7 +170,8 @@ test('in a project that takes its work by hand, a message from another computer 
 test('what another computer changes of a session\'s agents where the project is Auto: its model with /model, and a bot it writes to joins the chat; no effort and no bot\'s model', { timeout: 180000 }, async t => {
   const w = await world(t, 'auto');
   // Nothing another computer can ask names an agent's effort, a bot's model or the list of bots.
-  assert.deepEqual(Object.keys(w.methods).filter(name => /agent|effort|bots/i.test(name)), []);
+  // It may read a session's agents (elu.remote.agents, to the owner's own computers alone): that changes none.
+  assert.deepEqual(Object.keys(w.methods).filter(name => /agent|effort|bots/i.test(name) && name !== 'elu.remote.agents'), []);
   const before = sessionModel(w.repo, w.session());
   assert.notEqual(before?.model, 'sonnet');
   // /model NAME message there: the session's model changes, and the words go on to @lead.
