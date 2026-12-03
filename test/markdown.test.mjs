@@ -236,7 +236,7 @@ test('a drag across a part of a wrapped paragraph copies only that part', async 
 
 // His own message and a ! command's output are wrapped at the chat's width too. A drag across
 // the whole of one gives it back as written: a long address or a command's one-line JSON is one
-// line again, and his ** and backticks, which his message shows without, are there.
+// line again, with his ** and backticks.
 for (const wide of [80, 120]) test(`a drag across the whole of his message, or of a ! command, copies it as written, with no break where it wrapped (${wide} columns)`, async t => {
   const URL = 'https://example.invalid/checkout/coupons/apply?code=SAVE20&session=abcdef0123456789abcdef0123456789&redirect=%2Fcart%2Fsummary%3Fstep%3Dpayment&utm_source=newsletter';
   const MINE = `Coupons: open ${URL}\n\nthen run \`npm test\` and check the **total**.`;
