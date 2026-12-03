@@ -4664,6 +4664,21 @@ test("a one-time schedule that has run offers no resume: Enter on its Runs row p
   v.input.write('\r'); await until(() => modal(v, 'When'), 'the times');
 });
 
+// The owner's open item: Kanban cards were cut. At 120 columns a card that waits for his check
+// cut its title to fit check it beside it, so cards whose titles start alike read the same
+// ("Seeded session…  check it"). Those give check it up and show their titles; one whose cut
+// title is its own keeps it.
+test('on the Kanban, cards whose titles cut for check it would read the same show their titles instead', async t => {
+  const p = setup(t);
+  for (const [id, goal] of [['1', 'Seeded session 1: check the coupon rules'], ['2', 'Seeded session 2: check the coupon rules'], ['3', 'Fix the login page redirect loop']]) liveTask(p.root, { id, goal, state: 'answered' });
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels;
+  v.output.columns = 120; v.output.rows = 40; v.output.emit('resize'); await until(() => v.current.screen.width === 120, '120 columns');
+  await send(v, '/kanban');
+  const cards = () => panels.kanbanLists[2].items.map(item => item.getText().trimEnd()).sort();
+  await until(() => v.current.view === 'kanban' && cards().length === 3, 'the three under Needs you');
+  assert.deepEqual(cards(), ['Fix the login…  check it', 'Seeded session 1: check…', 'Seeded session 2: check…']);
+});
+
 // The owner on 2026-11-15: a session whose Task had no artifact had no Artifacts tab, so nothing
 // said where they go or how to add one. Every session with a Task has it; empty, it says how.
 test('a session whose Task has no artifact yet has an Artifacts tab that says how to add one, at 80 and at 160 columns', { timeout: 40000 }, async t => {
