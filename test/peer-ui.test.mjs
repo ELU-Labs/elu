@@ -4121,7 +4121,8 @@ test('Usage with several accounts and another computer on the project that sends
   const home = temp(t); for (const name of ['claude', 'codex']) fs.mkdirSync(path.join(home, name));
   const signedIn = (dir, email) => fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: email, planDisplayName: 'Max 20x' } }));
   signedIn(path.join(home, 'claude'), OWNER); fs.mkdirSync(personalDirectory(), { recursive: true });
-  fs.writeFileSync(path.join(personalDirectory(), 'usage.json'), JSON.stringify({ version: 1, claude: limits(8, 3, 62) }));
+  // usage.json names the account its windows were read for, as a reading here writes it.
+  fs.writeFileSync(path.join(personalDirectory(), 'usage.json'), JSON.stringify({ version: 1, claude: { ...limits(8, 3, 62), account: OWNER } }));
   const slot = newLogin('claude'); signedIn(slot.dir, SECOND); finishLogin('claude', slot.id); recordAccount('claude', SECOND, 'Max 20x', limits(21, 77, 30));
   const usage = { home, env: { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex') }, vendors: () => [{ vendor: 'claude', available: true, signedIn: true }, { vendor: 'codex', available: true, signedIn: false }, { vendor: 'agy', available: true, signedIn: false }, { vendor: 'grok', available: false, signedIn: false }] };
   const v = await view(t, { repo: repository(p.root), dashboard: true, peer: fakePeer({ items: [], sharing: [SARA], machines }), usage });

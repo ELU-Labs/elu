@@ -7107,9 +7107,9 @@ test('Usage shows each account with the usage its sessions reported, r checks ag
   assert.match(text(), /^Codex {5}▾ owner@example.invalid · Team · active\n {53}5h █░{5} {2}18% +\d[^\n]*\n {53}wk █{4}░░ {2}62% +\d[^\n]*\n/m);
   assert.match(text(), /^Antigravity \(agy\) not signed in for ELU · s signs in\n─{76}\nGrok Build {2}not installed\n\nTop agents today\nNo agent has run today\.$/m);
   assert.ok(panels.usageList.items.every(item => item.getText().length <= 76), 'every line fits the pane');
-  // A session on Claude Code reports its windows. r checks again now and records them with the account.
+  // A session on Claude Code reports its windows, with the account they were read for. r checks again now and records them with the account.
   const saved = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
-  fs.writeFileSync(usageFile, JSON.stringify({ ...saved, claude: { observedAt: new Date().toISOString(), fiveHour: null, weekly: { usedPercent: 12, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } }));
+  fs.writeFileSync(usageFile, JSON.stringify({ ...saved, claude: { observedAt: new Date().toISOString(), fiveHour: null, weekly: { usedPercent: 12, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, account: 'owner@example.invalid' } }));
   panels.usageList.focus(); await until(() => v.current.screen.focused === panels.usageList, 'list focused');
   assert.match(panels.keys.getText(), /enter use {2}a add account {2}x forget {2}d details {2}r refresh/);
   const recorded = () => JSON.parse(fs.readFileSync(accountsFile, 'utf8')).rows.find(row => row.vendor === 'claude' && row.account === 'owner@example.invalid')?.usage?.weekly?.usedPercent;
@@ -7270,6 +7270,9 @@ function twoClaudeAccounts(t) {
 // cursor stays on the line it was on, so Enter does what the key bar said before the reading.
 test('Usage: a reading that adds lines over the cursor, or takes them away, leaves the cursor on its line: a setting, the vendor\'s line of keys, the line of Top agents', { timeout: 40000 }, async t => {
   const { p, fake } = twoClaudeAccounts(t), soon = Math.floor(Date.now() / 1000) + 3600;
+  // ELU runs on the sign-in the tab reads, as it does outside tests: a reading that names that
+  // account is the one the tab is drawn again for (usageSnapshot).
+  environment(t, { CLAUDE_CONFIG_DIR: fake.env.CLAUDE_CONFIG_DIR });
   recordAccount('claude', 'second@example.invalid', 'Pro', null);
   const v = await view(t, { repo: p.repo, usage: fake }), panels = v.current.panels, list = panels.usageList;
   const rows = () => list.items.map(item => item.getText()), rowOf = pattern => rows().findIndex(row => pattern.test(row)), status = () => panels.status.getText(), keys = () => panels.keys.getText().trim();
@@ -7279,7 +7282,7 @@ test('Usage: a reading that adds lines over the cursor, or takes them away, leav
   // On a setting. The owner's account reports its two windows: two more lines over the cursor.
   list.select(rowOf(/Use paid extra usage/)); await until(() => /Use paid extra usage/.test(cursor()) && /^enter turn on/.test(keys()), 'the cursor on the setting');
   const usageFile = path.join(personalDirectory(), 'usage.json'), at = list.selected;
-  fs.writeFileSync(usageFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(usageFile, 'utf8')), claude: { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 8, resetsAt: soon }, weekly: { usedPercent: 41, resetsAt: soon + 86400 } } }));
+  fs.writeFileSync(usageFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(usageFile, 'utf8')), claude: { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 8, resetsAt: soon }, weekly: { usedPercent: 41, resetsAt: soon + 86400 }, account: 'owner@example.invalid' } }));
   await until(() => rowOf(/ 41% /) >= 0, 'the reading drawn with no key pressed'); await nextDraw(v);
   assert.match(cursor(), /Use paid extra usage {7}off$/, rows().join('\n')); assert.equal(list.selected, at + 2); assert.match(keys(), /^enter turn on/);
   v.input.write('\r'); await until(() => /An account at its limit goes on with paid extra usage\./.test(status()), 'Enter turns on the setting the cursor was on');

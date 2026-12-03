@@ -217,3 +217,37 @@ test('a save a full disk refuses leaves no line of it behind, and the next save 
   saveTask(s.repo, task);
   assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, message(2).text]);
 });
+
+// A read hands out each list as it is first read (lib/session-store.mjs later): a long session's
+// record costs a reader of its fields nothing, whatever its history.
+test('a list of a read record is copied when first read: a save of its fields writes none of it, and a list read, changed or set later is saved as such', t => {
+  const s = setup(t, { messages: [message(1), message(2)], runs: [run(1)] });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'messages');
+  elsewhere(s.repo, 'task => { task.messages.push({ at: "z", text: "a teammate\'s message" }); }');
+  const size = fs.statSync(file).size, runs = fs.statSync(listFile(s.dir(), 'runs')).size;
+  task.state = 'idle'; saveTask(s.repo, task);
+  assert.deepEqual([fs.statSync(file).size, fs.statSync(listFile(s.dir(), 'runs')).size], [size, runs]);
+  assert.equal(fresh(s.repo).state, 'idle');
+  // Read after that save, its lists are as it read them; an item changed in place is saved.
+  assert.deepEqual(task.messages.map(row => row.text), [message(1).text, message(2).text]);
+  task.messages[0].text = 'changed'; task.runs[0].usage.costUsd = 2; saveTask(s.repo, task);
+  let read = fresh(s.repo);
+  assert.deepEqual(read.messages.map(row => row.text), ['changed', message(2).text, 'a teammate\'s message']);
+  assert.equal(read.runs[0].usage.costUsd, 2);
+  // What a reader changes never reaches what is kept.
+  assert.equal(readTask(s.repo, '7').messages[0].text, 'changed');
+  readTask(s.repo, '7').messages[0].text = 'not saved';
+  assert.equal(readTask(s.repo, '7').messages[0].text, 'changed');
+  // A list set before it was read takes the place of the one saved; a record built from a read
+  // one ({ ...task, state }) saves its lists' changes.
+  const again = readTask(s.repo, '7');
+  again.runs = [run(5)]; saveTask(s.repo, again);
+  assert.deepEqual(fresh(s.repo).runs, [run(5)]);
+  const built = readTask(s.repo, '7');
+  saveTask(s.repo, { ...built, messages: [...built.messages, message(9)], state: 'answered' });
+  read = fresh(s.repo);
+  assert.deepEqual([read.state, read.messages.length, read.messages.at(-1).text], ['answered', 4, message(9).text]);
+  // A record frozen before its lists were read still reads them.
+  assert.equal(Object.freeze(readTask(s.repo, '7')).messages.length, 4);
+});

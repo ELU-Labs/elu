@@ -25,7 +25,6 @@ const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 *
 // runs and prints its numbers, and its bar stays as it is: it reports as to do, not as a
 // failure, until the code named here is fixed. Then its line goes.
 const NOT_YET = {
-  warmRead: 'each readTask walks every item it keeps: it hands the caller a copy of every message and run (lib/session-store.mjs handOut, copy), and checks the log path of every run (lib/state.mjs logsHere); about 13 ms at 1x and 70 ms at 5x',
   agents: 'each draw of the Agents tab checks the file of every job the session ever ran (lib/jobs.mjs listJobsKept); about 1.5 times at 5x what it costs at 1x',
 };
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
@@ -91,7 +90,7 @@ function readAndSave(scale) {
   inProcess.set(scale, value); return value;
 }
 
-test('a warm read of a long session takes under 5 ms, at its size and five times it', { timeout: 600000, todo: NOT_YET.warmRead }, t => {
+test('a warm read of a long session takes under 5 ms, at its size and five times it', { timeout: 600000 }, t => {
   const failures = [];
   for (const scale of [1, 5]) {
     const w = world(scale), read = readAndSave(scale);
