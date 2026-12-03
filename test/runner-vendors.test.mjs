@@ -1000,9 +1000,11 @@ test('a Claude Code session that cannot be picked up starts the message again fr
   assert.deepEqual(task.runs.map(run => [run.code, Boolean(run.again), run.resumed]), [[0, false, undefined], [1, true, true], [0, true, undefined]]);
 });
 
-test('a reply that cannot be read starts the model again, and the second run says why', async t => {
+test('a reply that cannot be read starts the model again, and the second run says why, unless its turn ran a command', async t => {
   const f = setup(t, 'codex'), broken = path.join(f.parent, 'broken.jsonl');
-  fs.writeFileSync(broken, fs.readFileSync(BLOCKED, 'utf8').replace('\\"outcome\\":\\"needs_input\\"', '\\"outcome\\":\\"later\\"'));
+  const unreadable = fs.readFileSync(BLOCKED, 'utf8').replace('\\"outcome\\":\\"needs_input\\"', '\\"outcome\\":\\"later\\"');
+  // The turn took no step: nothing would run twice.
+  fs.writeFileSync(broken, unreadable.split('\n').filter(line => !line.includes('"command_execution"')).join('\n'));
   fakeClis(f.parent, { mode: 'answer', replay: broken });
   const task = await f.controller.ask('Run npm test.', null, { permissions: 'ask' }).finished;
   assert.equal(task.state, 'answered', JSON.stringify(task.error));
@@ -1011,4 +1013,9 @@ test('a reply that cannot be read starts the model again, and the second run say
   assert.match(f.inputs().at(-1).input, /Invalid output to correct/);
   // Codex is not asked in the same session: the message goes again whole, to a new one.
   assert.equal(task.runs[1].resumed, undefined); assert.equal(f.calls().filter(call => call.args[0] === 'exec').at(-1).args.includes('resume'), false); assert.match(f.inputs().at(-1).input, /Task goal/);
+  // A turn that ran a command ends with that reply: started again, the command would run twice.
+  fs.writeFileSync(broken, unreadable);
+  const ran = await f.controller.ask('Run npm test.', null, { permissions: 'ask' }).finished;
+  assert.equal(f.calls().filter(call => call.args[0] === 'exec').length, 3, 'one launch, not started again');
+  assert.match(JSON.stringify(ran.error), /invalid outcome or summary/);
 });
