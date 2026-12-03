@@ -17,6 +17,7 @@ import { displayText, PALETTE } from '../lib/terminal-visuals.mjs';
 import { vendorText, typedCommand, needsArgument } from '../lib/terminal-commands.mjs';
 import { formatResult } from '../lib/format.mjs';
 import { Conductor, OLDER_COPY, conductorSettings, enqueue } from '../lib/conductor.mjs';
+import { jobsEndedText } from '../lib/elu-sent.mjs';
 import { liveTask } from './peer-helpers.mjs';
 import { standIn } from './login-item-helpers.mjs';
 import { readBoard, sessionClosed, closeSession, setDone } from '../lib/kanban.mjs';
@@ -4179,6 +4180,30 @@ test('Enter in an empty box sends a waiting message now: the turn stops and the 
   assert.deepEqual(sent(), ['Keep working on the board', 'Also cover refunds\n\nAnd keep the old name']);
   assert.ok(task().runs.length >= runs);
   await until(() => !/\(being answered now\)/.test(chat()), 'nothing is left to run');
+});
+
+// A note ELU queued by itself for a turn that takes no message (its long jobs ended) waits for
+// that turn to end: it is not his message, so the key bar names no send now, Enter in the
+// empty box stops nothing, ↑ takes nothing back, and the note is kept for the next turn.
+test('a note of ELU\'s that waits on a turn that takes no message is not his: Enter in the empty box stops nothing and ↑ does not take it back', { timeout: 40000 }, async t => {
+  const p = setup(t, 'slow'), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
+  const task = () => projectSnapshot(p.repo).tasks[0], waiting = () => pendingRequests(p.root).filter(row => row.state === 'queued').map(row => row.goal);
+  await send(v, '/model default codex'); await until(() => /start with Codex/.test(panels.status.getText()), 'Codex for new sessions');
+  await send(v, 'Keep working on the board');
+  await until(() => task()?.activeDeaf === true && /Codex is working/.test(chat()), 'Codex works, and its turn takes no message');
+  const note = jobsEndedText([{ name: 'gate', code: 0, signal: null, ranMs: 61000, log: path.join(p.parent, 'no.log') }]);
+  enqueue(p.root, note, { continuationTaskId: '1', priority: 0 });
+  await until(() => /ELU/.test(chat()) && /gate/.test(chat()), 'the note shows as a line of ELU\'s');
+  panels.ask.focus(); panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box'); await pause(300);
+  assert.doesNotMatch(panels.keys.getText(), /send it now|take it back/, 'the key bar offers nothing of his to send or take back');
+  v.input.write('\r'); await pause(600);
+  assert.doesNotMatch(panels.status.getText(), /Sending now|stopped it/);
+  assert.equal(task().state, 'running', 'the turn goes on'); assert.equal(task().error ?? null, null);
+  assert.deepEqual(waiting(), [note], 'the note still waits for the turn to end');
+  // ↑ walks back through what he sent, as in a box with nothing of his waiting: the note stays where it is.
+  v.input.write('\x1b[A'); await pause(300);
+  assert.doesNotMatch(panels.status.getText(), /Taken back/);
+  assert.deepEqual(waiting(), [note]);
 });
 
 // The owner's report: he wrote to a session in the middle of a long turn on a vendor whose
