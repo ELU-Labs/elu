@@ -67,13 +67,17 @@ const signedOut = () => agy.storage === 'file' ? !fs.existsSync(tokenFile()) : a
 async function signIn() {
   const url = `https://accounts.google.com/o/oauth2/auth?client_id=fake-client&state=${crypto.randomUUID().slice(0, 8)}`, seconds = agy.authSeconds ?? 60;
   process.stderr.write(`Authentication required. Please visit the URL to log in:\n  ${url}\n\nWaiting for authentication (timeout ${seconds}s)...\nOr, paste the authorization code here and press Enter:\n`);
-  // It opens the link as agy does, with an opener beside it in its own folder only, which a test
-  // may put there: never the computer's own open or xdg-open, which opened the owner's browser
-  // on Google's sign-in page each time the tests ran.
+  // It opens the link as agy does, with the first open (or xdg-open) on PATH, but only one a test
+  // made: in the folder that holds this stand-in's own (a test's openers, ELU's no-browser
+  // folder). Never the computer's own open or xdg-open, which opened the owner's browser on
+  // Google's sign-in page each time the tests ran: where that one comes first, nothing opens.
+  const real = file => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
+  const tests = real(path.dirname(path.dirname(process.argv[1])));
   for (const opener of ['open', 'xdg-open']) {
-    const file = path.join(path.dirname(process.argv[1]), opener);
-    let found = false; try { fs.accessSync(file, fs.constants.X_OK); found = true; } catch { found = false; }
-    if (found) { spawnSync(file, [url], { stdio: 'ignore' }); break; }
+    const file = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, opener)).find(item => { try { fs.accessSync(item, fs.constants.X_OK); return fs.statSync(item).isFile(); } catch { return false; } });
+    if (!file) continue;
+    if (real(file).startsWith(`${tests}${path.sep}`)) spawnSync(file, [url], { stdio: 'ignore' });
+    break;
   }
   const code = agy.code ?? '4/0AeanS0b-fake-code';
   const signed = await new Promise(resolve => {

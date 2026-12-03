@@ -55,7 +55,8 @@ test('GPT-6.2 Sol and Astra, which Codex 0.169 lists first, are priced at OpenAI
 });
 
 // OpenAI's page lists no price for these, so a run of one shows a dash and Top agents names it.
-const CODEX_UNPUBLISHED = new Set(['gpt-reserve', 'codex-auto-review']);
+// The Daybreak two are hidden models of OpenAI's Trusted Access for Cyber (codex-cli 0.167.0 lists them).
+const CODEX_UNPUBLISHED = new Set(['gpt-reserve', 'codex-auto-review', 'gpt-daybreak-blue-latest', 'gpt-daybreak-red-latest']);
 test('every model the installed Codex lists has a price, unless OpenAI publishes none', { skip: spawnSync('codex', ['--version']).status !== 0 && 'no codex here' }, () => {
   const run = spawnSync('codex', ['debug', 'models'], { encoding: 'utf8', timeout: 60_000 });
   if (run.status !== 0) return;
