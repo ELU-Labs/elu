@@ -3954,6 +3954,22 @@ test('a working turn shows its thinking and tool calls as they happen, then fold
   captureFrames('live-steps', frames);
 });
 
+// A conductor up to 0.1.66 that found a turn left working after its run had ended by itself kept
+// that run as a stopped turn too (lib/conductor.mjs leftTurn), with the time it found it: the chat
+// showed its steps above its reply and again, as stopped, after it. It is one run, as it ended.
+test('a run kept as a stopped turn too shows its steps once, above its reply', { timeout: 30000 }, async t => {
+  const gate = path.join(temp(t), 'gate'), p = setup(t, 'steps', { intent: 'answer', gate }), v = await view(t, { repo: p.repo }), panels = v.current.panels;
+  const flat = () => panels.chat.getText().replace(/\s+/g, ' ');
+  await send(v, 'Why do lower case coupons fail?');
+  fs.writeFileSync(gate, '');
+  await until(() => projectSnapshot(p.repo).tasks[0]?.state === 'answered' && /┃ Why do lower case coupons fail\? ▸ 4 steps in \d+s · ctrl\+o shows them [^┃]+┃ Looked\./.test(flat()), 'folded above the reply', 15000);
+  const task = readTask(p.repo, projectSnapshot(p.repo).tasks[0].id), [run] = task.runs;
+  saveTask(p.repo, { ...task, state: 'stopped', error: { message: 'ELU stopped before this response finished. Retry to continue.' }, stops: [{ role: run.role, vendor: run.vendor, logFile: run.logFile, startedAt: run.startedAt, at: new Date(Date.parse(run.at) + 60000).toISOString() }] });
+  await until(() => /ELU stopped before this response finished/.test(flat()), 'the record as that conductor left it is drawn', 15000);
+  assert.equal(flat().match(/▸ \d+ steps in /g)?.length, 1, `its steps once: ${flat()}`);
+  assert.doesNotMatch(flat(), /· stopped ·/, 'not as a stopped turn');
+});
+
 // The owner's case: "the agent thinking doesn't need to expand this way, it can just show the
 // latest what is doing, and the old part of it can be expandable see more". A long turn, a long
 // thought before each command, listed every step under the working line and grew down the
