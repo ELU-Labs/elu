@@ -440,3 +440,14 @@ test('the Task of a session whose chart is a picture shows its artifact\'s refre
   const again = await placed(v, 'the chart again');
   assert.equal(again.id, first.id); assert.equal(terminal.sent.length, 1, 'the same picture, not sent again'); assert.deepEqual(terminal.printed, []);
 });
+
+// A terminal that shows pictures is asked what it is as the app opens, and the question goes out
+// at once. The frame blessed had drawn by then, before the first layout, went with it: for a
+// moment the window was one empty message box over the whole screen. Nothing is drawn before
+// the panes are laid out, so the first frame the terminal sees is the app.
+test('as the app opens, the question to a terminal that shows pictures goes out alone, and the first frame is the app laid out', { timeout: 60000 }, async t => {
+  const p = start(t), v = await view(t, p, 'kitty');
+  await until(() => v.raw.includes(ASK_WHO), 'the question');
+  assert.doesNotMatch(v.raw.slice(0, v.raw.indexOf(ASK_WHO)), /Message/, 'no frame before the question');
+  await until(() => / Sessions /.test(text(v, 0)), 'the app laid out');
+});

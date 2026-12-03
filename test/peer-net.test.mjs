@@ -30,7 +30,7 @@ import { saveDefaultMode } from '../lib/modes.mjs';
 import { BINDING, ErrorCode, artifact, createRpcHandler, message, peerExt } from '../lib/peer/a2a.mjs';
 import { MESSAGES_PER_DAY, count, intakeMethods } from '../lib/peer/intake.mjs';
 import { PeerDaemon } from '../lib/peer/daemon.mjs';
-import { frames, writeFrame, FRAME_MAX } from '../lib/peer/transport.mjs';
+import { createNode, frames, writeFrame, FRAME_MAX } from '../lib/peer/transport.mjs';
 import { Session } from '../lib/peer/rpc.mjs';
 import { RETAIN_MS, audit, getRecord, lookup, prune, remember, saveRecord, thread, verifyThread } from '../lib/peer/taskstore.mjs';
 import { acceptIncoming, processOutbox, sendReply, syncRecords } from '../lib/peer/replies.mjs';
@@ -694,7 +694,7 @@ function fakeSocket() {
   const wire = { out: '' }, socket = Object.assign(new EventEmitter(), { destroyed: false, write: chunk => { wire.out += chunk; return true; }, destroy() { this.destroyed = true; this.emit('close'); } });
   return { socket, wire, frames: () => wire.out.split('\n').filter(Boolean).map(line => JSON.parse(line)), say: value => socket.emit('data', Buffer.from(`${JSON.stringify(value)}\n`)) };
 }
-const NOBODY = { name: '', teams: [], handles: [], plans: true, remote: 1, cards: 1, files: 1, standup: 1, folders: 1, carry: 1, model: 1, lists: 1, edit: 1, reach: 1, clean: 1, notes: 1, check: 1, own: 1, board: 1, whole: 1, shared: 1, startFiles: 1, projects: 1 };
+const NOBODY = { name: '', teams: [], handles: [], plans: true, remote: 1, cards: 1, files: 1, standup: 1, folders: 1, carry: 1, model: 1, lists: 1, edit: 1, reach: 1, clean: 1, notes: 1, check: 1, own: 1, board: 1, whole: 1, shared: 1, startFiles: 1, projects: 1, oversee: 1, started: 1, full: 2 };
 
 test('a hello names only the teams its receiver is on, and a stranger or a removed teammate gets no team and no name', async t => {
   const crew = makeTeam(t), ana = crew.founder.identity, sara = crew.member, bob = withHome(newHome(t), () => createIdentity({ name: 'bob' }));
@@ -2570,6 +2570,48 @@ test('leaving and removing reach the teammates online, and the same key joins ag
   await until(() => online(ana.home, sara.identity.key) && online(sara.home, ana.identity.key), 'online after the second return');
   assert.deepEqual(withHome(ana.home, () => team(crew.teamId)).members.map(m => [m.name, m.removed]), [['ana', false], ['sara', false]]);
   await until(() => JSON.stringify(withHome(ana.home, () => head(crew.teamId))) === JSON.stringify(withHome(sara.home, () => head(crew.teamId))), 'the same log on both');
+});
+
+// Of two connections that cross, the swarm keeps the one the higher key dialled. The inviter's
+// computer still dialled the member who left, from before her leave reached it; with the inviter's
+// key the higher, that dial won over hers on the code's topic, she refused it as not a teammate,
+// and her join gave up after a minute. The leave now ends that dial where it reaches, and a join
+// takes a computer it found on the topic whichever side's connection the swarm keeps.
+test('a member who left joins again at once with a new code when the inviter\'s key is the higher one', async t => {
+  const bootstrap = await testnet(t); let crew;
+  do crew = makeTeam(t); while (crew.founder.identity.key < crew.member.identity.key);
+  const ana = crew.founder, sara = crew.member;
+  enable(ana.home, bootstrap); enable(sara.home, bootstrap);
+  await daemon(t, ana.home, { conductor: false }); let hers = await daemon(t, sara.home, { conductor: false });
+  await connected(ana, sara);
+  // Ana's first dial to her failed while her computer was still starting. The swarm dials a peer
+  // whose last try was over a second ago again whenever a connection closes, so Sara's computer
+  // closing theirs on her leave starts a new dial from Ana's, before the leave has reached it.
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.equal((await run(sara.home, { type: 'teamLeave', team: crew.teamId })).told, true);
+  await until(() => hers.child.exitCode !== null, 'sara\'s daemon stops after the leave');
+  const log = () => withHome(sara.home, () => fs.readFileSync(peerFile('daemon.log'), 'utf8')), before = log().length;
+  hers = await daemon(t, sara.home, { conductor: false });
+  const code = withHome(ana.home, () => createInvite(ana.identity, crew.teamId, { hours: 1 }));
+  assert.deepEqual(await run(sara.home, { type: 'join', code }, 120000), { id: crew.teamId, name: 'core', inviter: { name: 'ana', fingerprint: ana.identity.key.slice(0, 8) } });
+  await until(() => online(ana.home, sara.identity.key) && online(sara.home, ana.identity.key), 'online again');
+  assert.doesNotMatch(log().slice(before), new RegExp(`closed ${ana.identity.key.slice(0, 8)}: not a teammate`), 'the inviter\'s computer no longer dials her');
+});
+
+test('a key left is not dialled again: a retry the swarm had queued for it ends before it connects', async t => {
+  const bootstrap = await testnet(t), stops = running.get(t);
+  const ana = await createNode({ identity: { seed: crypto.randomBytes(32) }, bootstrap, nodes: [] }); stops.push(() => ana.swarm.destroy());
+  const seed = crypto.randomBytes(32), key = ana.keyPair(seed).publicKey.toString('hex');
+  // Sara's computer is off: the dial fails, and the swarm queues another try a few seconds on.
+  ana.dial(key);
+  await until(() => ana.dialOf(key)?.endedAt, 'the first try');
+  // She is no longer a teammate, and her computer comes up before that try.
+  ana.leave(key);
+  const sara = await createNode({ identity: { seed }, bootstrap, nodes: [] }); stops.push(() => sara.swarm.destroy());
+  const came = []; sara.on('connection', (socket, from) => came.push(from));
+  await sara.listen();
+  await new Promise(resolve => setTimeout(resolve, 12000));
+  assert.deepEqual(came, [], 'nothing reached her');
 });
 
 test('review over the network, a handoff that waits for accept, and status rows with an overlap', async t => {
