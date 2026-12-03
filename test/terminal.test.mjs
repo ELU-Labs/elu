@@ -2857,7 +2857,7 @@ test('a click on a reply heading opens its agent; effort and model change there 
   // What it refuses, each in the line under the box.
   await send(v, '/agent change @ghost effort high'); await until(() => /@ghost is not in this session\. \/agents shows who is\./.test(status()), 'not in it');
   await send(v, '/agent change @model size big'); await until(() => /Use \/agent change <name> \[model <model>\] \[effort <level>\] \[--every-session\]\./.test(status()), 'usage');
-  await send(v, '/agent change @model effort huge'); await until(() => /Effort on Codex is one of: low, medium, high, xhigh, max\./.test(status()), 'a level Codex does not offer');
+  await send(v, '/agent change @model effort huge'); await until(() => /Effort on Big Model is one of: low, medium, high, xhigh, max, ultra\./.test(status()), 'a level the model does not offer');
   // With no name, the session's agents first: the list of words closed, Enter runs it as typed.
   const ask = v.current.panels.ask; ask.focus(); ask.readInput(); await until(() => ask.__listener, 'message box');
   v.input.write('/agent change '); await until(() => !v.current.panels.palette.hidden, 'the agents offered');
@@ -6346,6 +6346,8 @@ test('an approval\'s letters work as its line says: n, a or f typed in the sessi
 // Approvals you give once: a beside y and n shows the rule, asks where, keeps it and allows.
 test('a beside y and n keeps the rule for this project and allows what it covers; the never list and teammates get no a; /permissions rules lists and removes', { timeout: 40000 }, async t => {
   const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels, status = () => panels.status.getText().replace(/\s+/g, ' '), chat = () => panels.chat.getText(), keys = () => panels.keys.getText();
+  // The project as the app names it: ~ for the home folder only when the project is in it.
+  const home = os.homedir(), shown = p.root.startsWith(`${home}${path.sep}`) ? `~${p.root.slice(home.length)}` : p.root;
   const answer = id => { const file = path.join(approvalsDir(), `${id}.answer.json`); return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).decision : null; };
   const wants = (id, taskId, command, rules = 'saved') => requestApproval({ id, root: p.root, taskId, role: 'lead', vendor: 'claude', tool: 'Bash', input: { command, dangerouslyDisableSandbox: true }, cwd: p.root, access: 'read', rules });
   const began = new Date().toISOString(), owner = { pid: process.pid, identity: processIdentity(process.pid) };
@@ -6362,7 +6364,7 @@ test('a beside y and n keeps the rule for this project and allows what it covers
   // a shows the rule in plain words and asks where; Esc keeps nothing.
   click(v, panels.chat, 4, 1); await until(() => v.current.screen.focused === panels.chat, 'the chat is focused');
   v.input.write('a'); await until(() => modal(v, 'Always allow'), 'where');
-  assert.deepEqual(dialogRows(v, 'Always allow').map(row => row.trim().replace(/\s+/g, ' ')), [`This project ${p.root.replace(os.homedir(), '~')}`, 'All my projects']);
+  assert.deepEqual(dialogRows(v, 'Always allow').map(row => row.trim().replace(/\s+/g, ' ')), [`This project ${shown}`, 'All my projects']);
   assert.match(modal(v, 'Always allow').children.map(child => child.getText?.() ?? '').join('\n').replace(/\s+/g, ' '), /Run npm test, with any arguments, also outside the sandbox, without asking\. Push, tag, merge, deploy and publish stay blocked outside Full access\./);
   v.input.write('\x1b'); await until(() => !modal(v, 'Always allow'), 'cancelled');
   assert.equal(answer('run-3-a'), null); assert.deepEqual(readStore().rules, []);
@@ -6399,7 +6401,7 @@ test('a beside y and n keeps the rule for this project and allows what it covers
   assert.deepEqual(dialogRows(v, 'Allowed without asking').map(row => row.replace(/\s+/g, ' ')), [
     '1. on Read and search files in the project · all projects', '2. on Git read commands: status, diff, log, show, branch, blame, inside the sandbox · all projects',
     "3. on The project's own test, lint, typecheck, format and build scripts, inside the sandbox · all projects",
-    `4. Run npm test, with any arguments, also outside the sandbox · This project: ${p.root.replace(os.homedir(), '~')}`]);
+    `4. Run npm test, with any arguments, also outside the sandbox · This project: ${shown}`]);
   v.input.write('\x1b[B'); v.input.write('\x1b[B'); v.input.write('x');
   await until(() => /Turned off: The project's own test, lint/.test(status()) && /^3\. off/.test(dialogRows(v, 'Allowed without asking')[2] ?? ''), 'a default turned off, the list stays');
   v.input.write('o'); await until(() => /Turned on: The project's own/.test(status()) && /^3\. on/.test(dialogRows(v, 'Allowed without asking')[2] ?? ''), 'and on again');
@@ -7442,7 +7444,9 @@ test('Usage: Antigravity and Grok Build show their sign-in before their one-time
   await until(() => /^Antigravity \(agy\) signed in · Full access only \(c checks it\)$/m.test(text()), 'Antigravity signed in', 20000);
   assert.match(text(), /^Grok Build {2}\(grok\) signed in · Full access only \(c checks it\)$/m);
   assert.doesNotMatch(text(), /Full access only until checked/);
-  assert.deepEqual(calls().filter(call => ['agy', 'grok'].includes(call.vendor)).map(call => [call.vendor, call.args]), [['agy', ['--version']], ['agy', ['--help']], ['agy', ['-p', '/usage', '--output-format', 'json']]], 'Grok was not run; Antigravity was asked only for its release, help and sign-in');
+  // The tab's usage check reads Antigravity's limits as its sign-in is read, and Grok Build's plan
+  // with grok usage: neither is a message or a check.
+  assert.deepEqual([...new Set(calls().filter(call => ['agy', 'grok'].includes(call.vendor)).map(call => `${call.vendor} ${call.args.join(' ')}`))].sort(), ['agy --help', 'agy --version', 'agy -p /usage --output-format json', 'grok usage'], 'Grok was asked only for its plan; Antigravity only for its release, help and sign-in');
   assert.equal(conformanceState('grok'), null);
   // c on the Grok line: the same check a first message runs, its steps under the vendor as it goes.
   panels.usageList.focus(); await until(() => v.current.screen.focused === panels.usageList, 'list focused');
@@ -7805,7 +7809,8 @@ test('Usage on a Mac: Antigravity says it is not signed in for ELU at once, c of
   // A browser that opens records the link it was given.
   const openers = path.join(p.parent, 'openers'), opened = path.join(p.parent, 'opened.log'); fs.mkdirSync(openers);
   for (const name of ['open', 'xdg-open']) fs.writeFileSync(path.join(openers, name), `#!/bin/sh\necho "$@" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 });
-  environment(t, { PATH: `${process.env.PATH}${path.delimiter}${openers}` });
+  // First on PATH, ahead of the computer's own, which the stand-in agy never runs.
+  environment(t, { PATH: `${openers}${path.delimiter}${process.env.PATH}` });
   // Grok Build signed out, its login on: the owner never ran grok, so there is no ~/.grok.
   fs.writeFileSync(fakeFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(fakeFile, 'utf8')), grok: { login: true, browser: true } }));
   fake.vendors = () => detect(p.root, { ...process.env, HOME: fake.home });
@@ -8738,6 +8743,8 @@ async function approveFrom(t, opened) {
   saveTask(p.homeRepo, { ...readTask(p.homeRepo, done.id), origin: TEAMMATE, state: 'needs_input', result: { outcome: 'needs_input', summary: 'Part done.', question: 'Go on?', choices: [], comments: [], responses: [] } });
   fs.writeFileSync(path.join(done.worktree, 'src/coupon.mjs'), 'export const normalize = (value) => value;\n');
   const v = await view(t, { repo: opened === 'home' ? p.homeRepo : repository(p.web) });
+  // The session is the home folder's: opened in the repository, Sessions lists it under All projects.
+  if (opened !== 'home') await showAll(v);
   await openTask(v, /Uppercase coupons/);
   const runs = readTask(p.homeRepo, done.id).runs.length;
   await send(v, 'I approve');
