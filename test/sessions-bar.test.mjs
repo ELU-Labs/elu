@@ -150,6 +150,15 @@ test('the project is named only when the rows come from more than one', () => {
   assert.equal(line(find(two, 'task', '3'), 24, narrow), '? Add a loyalty…     30m');
   // One project with a teammate's row from no project is still one project.
   assert.equal(barColumns(boardRows([shop], now, { items: [{ ...items[0], root: undefined, project: undefined }] }), 40).project, 0);
+  // So is one shared project that my other computer lists too: its rows there have a root of
+  // their own (remote:KEY) and this project's name. No column repeats "shop" on every row.
+  const there = { ...remoteRow({ id: 'remote-1', machine: 'b'.repeat(64), createdAt: at(20), lastAt: at(5), title: 'Sort the imports', state: 'answered' }, 'devbox', now), project: 'shop' };
+  const shared = [...one, there];
+  assert.equal(new Set(shared.map(row => row.root)).size, 2);
+  assert.deepEqual(barColumns(shared, 30), { project: 0, clock: 0 });
+  assert.equal(barCells(find(one, 'task', '1'), 30, now, barColumns(shared, 30)).length, 3, 'icon, title, age: no project');
+  // Two projects, one of them shared with that computer, are still named.
+  assert.equal(barColumns([...two, there], 40).project, 8);
 });
 
 test('every kind of row is listed once, under a heading that counts its group', () => {
