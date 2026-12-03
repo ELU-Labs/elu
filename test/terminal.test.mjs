@@ -17,6 +17,7 @@ import { displayText, PALETTE } from '../lib/terminal-visuals.mjs';
 import { vendorText, typedCommand, needsArgument } from '../lib/terminal-commands.mjs';
 import { formatResult } from '../lib/format.mjs';
 import { Conductor, OLDER_COPY, conductorSettings, enqueue } from '../lib/conductor.mjs';
+import { jobsEndedText } from '../lib/elu-sent.mjs';
 import { liveTask } from './peer-helpers.mjs';
 import { standIn } from './login-item-helpers.mjs';
 import { readBoard, sessionClosed, closeSession, setDone } from '../lib/kanban.mjs';
@@ -930,6 +931,39 @@ test('a session’s chat keeps the lines the owner reads by what they are, while
   assert.equal(top(), 'Cart note 40', 'what lands above does not move it');
   await pause(300);
   assert.equal(top(), 'Cart note 40', 'and through every draw after');
+});
+
+// Each reply of the model has its turn's steps above it, folded into one line of their own:
+// the entry he reads is still the one at the top when a turn ends and the 80-entry window slides.
+test('a session’s chat keeps the entry the owner reads at the top when replies have their steps above them and a turn ends', { timeout: 60000 }, async t => {
+  const p = setup(t), start = Date.now() - 3600000, at = s => new Date(start + s * 1000).toISOString(), dir = taskDir(p.repo, '1'), result = { outcome: 'done', intent: 'answer', summary: 'Answered.', question: null, choices: [], comments: [], responses: [] };
+  // Turn k: his "Cart note k", then a lead run whose log has one Read step and the reply "Reply k".
+  const turns = upTo => {
+    fs.mkdirSync(dir, { recursive: true }); const messages = [], runs = [];
+    for (let k = 1; k <= upTo; k++) {
+      messages.push({ at: at(k * 10), text: `Cart note ${k}` });
+      const logFile = path.join(dir, `lead-${k}.jsonl`);
+      if (!fs.existsSync(logFile)) fs.writeFileSync(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'assistant', message: { id: `msg_${k}`, model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `toolu_${k}`, name: 'Read', input: { file_path: 'src/coupon.mjs' } }] }, parent_tool_use_id: null }, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `toolu_${k}`, content: 'ok' }] }, parent_tool_use_id: null }, { type: 'result', result: JSON.stringify({ summary: `Reply ${k}` }) }].map(row => JSON.stringify(row)).join('\n') + '\n');
+      runs.push({ role: 'lead', vendor: 'claude', model: 'claude-opus-5-5', startedAt: at(k * 10 + 1), at: at(k * 10 + 5), logFile });
+    }
+    return { messages, runs };
+  };
+  saveTask(p.repo, { id: '1', kind: 'conversation', goal: 'Cart note 1', state: 'answered', worktree: p.root, branch: null, base: null, createdAt: at(10), reviews: [], responses: [], sessions: {}, result, ...turns(50) });
+  const v = await view(t, { repo: p.repo }), chat = v.current.panels.chat;
+  const bare = line => (line ?? '').replace(/\x1b\[[\d;]*m/g, '').replace(/^\s*[┃▌│]/, '').trim();
+  const top = () => bare(chat._clines?.[chat.childBase]), lineOf = text => (chat._clines ?? []).findIndex(line => bare(line) === text);
+  await selectRow(v, /Cart note/);
+  await until(() => /Reply 50/.test(chat.getContent()) && chat.getScrollPerc(true) === 100, 'the chat at its end');
+  assert.match(chat.getContent(), /▸ 1 step/, 'each reply has its steps above it');
+  for (const [target, n] of [['Cart note 25', 51], ['Cart note 40', 52]]) {
+    const to = lineOf(target); assert.ok(to > 0, `${target} is in the chat`);
+    v.input.write(`\x1b[<64;${chat.aleft + 3};${chat.atop + 3}M`.repeat(chat.childBase - to)); await until(() => top() === target, `${target} at the top`); await pause(200);
+    // One more turn ends: two entries arrive, and the two oldest leave the 80 the chat shows.
+    saveTask(p.repo, { ...readTask(p.repo, '1'), ...turns(n) });
+    await until(() => new RegExp(`Reply ${n}\\b`).test(chat.getContent()) && !new RegExp(`Cart note ${n - 40}\\b`).test(chat.getContent()), `turn ${n} in, Cart note ${n - 40} gone`); await pause(300);
+    assert.equal(top(), target, `${target} stays at the top of the pane`);
+    v.input.write(`\x1b[<65;${chat.aleft + 3};${chat.atop + 3}M`.repeat(600)); await until(() => chat.getScrollPerc(true) === 100, 'back at the end'); await pause(150);
+  }
 });
 
 test('the wheel on a dialog\'s list moves a row a step and draws once a frame, not once a step', { timeout: 30000 }, async t => {
@@ -4207,6 +4241,30 @@ test('Enter in an empty box sends a waiting message now: the turn stops and the 
   await until(() => !/\(being answered now\)/.test(chat()), 'nothing is left to run');
 });
 
+// A note ELU queued by itself for a turn that takes no message (its long jobs ended) waits for
+// that turn to end: it is not his message, so the key bar names no send now, Enter in the
+// empty box stops nothing, ↑ takes nothing back, and the note is kept for the next turn.
+test('a note of ELU\'s that waits on a turn that takes no message is not his: Enter in the empty box stops nothing and ↑ does not take it back', { timeout: 40000 }, async t => {
+  const p = setup(t, 'slow'), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
+  const task = () => projectSnapshot(p.repo).tasks[0], waiting = () => pendingRequests(p.root).filter(row => row.state === 'queued').map(row => row.goal);
+  await send(v, '/model default codex'); await until(() => /start with Codex/.test(panels.status.getText()), 'Codex for new sessions');
+  await send(v, 'Keep working on the board');
+  await until(() => task()?.activeDeaf === true && /Codex is working/.test(chat()), 'Codex works, and its turn takes no message');
+  const note = jobsEndedText([{ name: 'gate', code: 0, signal: null, ranMs: 61000, log: path.join(p.parent, 'no.log') }]);
+  enqueue(p.root, note, { continuationTaskId: '1', priority: 0 });
+  await until(() => /ELU/.test(chat()) && /gate/.test(chat()), 'the note shows as a line of ELU\'s');
+  panels.ask.focus(); panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box'); await pause(300);
+  assert.doesNotMatch(panels.keys.getText(), /send it now|take it back/, 'the key bar offers nothing of his to send or take back');
+  v.input.write('\r'); await pause(600);
+  assert.doesNotMatch(panels.status.getText(), /Sending now|stopped it/);
+  assert.equal(task().state, 'running', 'the turn goes on'); assert.equal(task().error ?? null, null);
+  assert.deepEqual(waiting(), [note], 'the note still waits for the turn to end');
+  // ↑ walks back through what he sent, as in a box with nothing of his waiting: the note stays where it is.
+  v.input.write('\x1b[A'); await pause(300);
+  assert.doesNotMatch(panels.status.getText(), /Taken back/);
+  assert.deepEqual(waiting(), [note]);
+});
+
 // The owner's report: he wrote to a session in the middle of a long turn on a vendor whose
 // turn takes no message, and the chat said only "(waiting)" and that it is read when the turn
 // ends. Such a message is answered in the chat at once, by a run beside the turn
@@ -4398,6 +4456,15 @@ test('/slots says there is no limit until it sets one; past the limit a session 
   }
 });
 
+// His own message shows as he typed it: stars and backticks are part of what he wrote (an
+// exponent, a command), never Markdown taken out of it, and a copy of it is the same.
+test('his own message keeps its stars and backticks: x**2 + y**2 and `npm test` show as typed', { timeout: 40000 }, async t => {
+  const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText().replace(/^\s*┃ ?/gm, '').replace(/\s+/g, ' ');
+  await send(v, 'Explain: x**2 + y**2, also 2**10 and 3**4, and run `npm test` please');
+  await until(() => /Explain: x\*\*2 \+ y\*\*2, also 2\*\*10 and 3\*\*4, and run `npm test` please/.test(chat()), `his message as typed:\n${panels.chat.getText()}`);
+  assert.doesNotMatch(chat(), /x2 \+ y2|run npm test please/);
+});
+
 // A schedule's run that waits for a free slot is opened from Queued and typed into: what he
 // types always starts. It goes after the run's own message, which it never takes the place
 // of, and the run starts now, past the limit.
@@ -4416,8 +4483,16 @@ test("typed into a schedule's run that waits for a free slot, the message goes w
   assert.equal(saved('Nightly check').goal, 'Nightly check\n\nAlso check the docs build');
   assert.equal(saved('Also check the docs build'), undefined, 'it never took the place of the schedule\'s message');
   assert.equal(saved('Nightly check').scheduleId, 'schedule-0000000b'); assert.equal(saved('Nightly check').typed, true);
+  assert.equal(saved('Nightly check').scheduleText, 'Nightly check', 'the schedule\'s own words are kept apart from his');
   await until(() => saved('Nightly check')?.state === 'running', 'it starts now, past the one slot');
   assert.equal(saved('Check the coupon module').state, 'running');
+  // The session it started opens with the schedule's words under Schedule; his follow as his own message.
+  const run = () => projectSnapshot(p.repo).tasks.find(task => task.scheduleId === 'schedule-0000000b');
+  await until(() => run()?.messages?.length, 'the run is a session with its first message');
+  assert.equal(run().scheduleText, 'Nightly check');
+  assert.deepEqual(conversationEntries(p.repo, run(), { all: true }).slice(0, 2).map(entry => [entry.role, entry.text]), [['You', 'Nightly check'], ['You', 'Also check the docs build']]);
+  await until(() => /Schedule [^┃]*┃ Nightly check You [^┃]*┃ Also check the docs build/.test(chat()), 'the chat names who wrote each part');
+  assert.doesNotMatch(chat(), /┃ Nightly check ┃ ┃ Also check the docs build/);
 });
 
 // The first message of a session waits a moment for the conductor. A second one sent in that
