@@ -31,6 +31,10 @@ const filesystemOf = profile => {
   }
   return entries;
 };
+// The access a path has in the profile: its own entry's, else that of the nearest folder above it
+// with one. A deny inside another deny gets no entry of its own (the outer one hides it), so ELU's
+// state in .config, a home secret, is denied by .config's entry.
+const accessOf = (entries, p) => { for (let at = path.resolve(p); ; at = path.dirname(at)) { if (entries.has(at)) return entries.get(at); if (at === path.dirname(at)) return undefined; } };
 const assertIsolated = (args) => {
   for (const expected of ['--ignore-user-config', '--ignore-rules', '--json', 'mcp_servers={}', 'features.hooks=false', 'features.apps=false', 'features.multi_agent=false', 'features.browser_use=false', 'features.plugins=false', 'tools.experimental_request_user_input.enabled=false', 'tools.update_plan.enabled=false', 'skills.bundled.enabled=false']) assert.ok(args.includes(expected), expected);
   assert.equal(args.some((a) => /dangerously|bypass|--yolo|--approve-for-me/.test(a)), false, 'no bypass flag');
@@ -116,8 +120,9 @@ test('argv per mode: ask and auto run the elu_ask profile with a sandboxed shell
   assert.equal(setting(ask, 'default_permissions'), '"elu_ask"'); assert.equal(setting(ask, 'approval_policy'), '"never"'); assert.equal(setting(ask, 'web_search'), '"disabled"');
   assert.equal(setting(ask, 'sandbox_mode'), undefined, 'a profile is never combined with sandbox_mode');
   const profile = profileOf(ask);
+  assert.equal(accessOf(filesystemOf(profile), personalDirectory()), 'deny', "ELU's state");
   assert.ok(profile.startsWith('{extends=":workspace", filesystem={'), profile);
-  for (const expected of [`":slash_tmp"="read"`, `":tmpdir"="read"`, `${JSON.stringify(folder)}="read"`, `${JSON.stringify(path.join(cwd, 'package.json'))}="read"`, `${JSON.stringify(path.join(cwd, '.github'))}="read"`, `${JSON.stringify(path.resolve(personalDirectory()))}="deny"`, `${JSON.stringify(path.join(common, 'elu-code'))}="deny"`, ...HOME_SECRETS.map(name => `${JSON.stringify(path.join(home, name))}="deny"`)]) assert.ok(profile.includes(expected), expected);
+  for (const expected of [`":slash_tmp"="read"`, `":tmpdir"="read"`, `${JSON.stringify(folder)}="read"`, `${JSON.stringify(path.join(cwd, 'package.json'))}="read"`, `${JSON.stringify(path.join(cwd, '.github'))}="read"`, `${JSON.stringify(path.join(common, 'elu-code'))}="deny"`, ...HOME_SECRETS.map(name => `${JSON.stringify(path.join(home, name))}="deny"`)]) assert.ok(profile.includes(expected), expected);
   assert.equal(ask.some(a => a.startsWith('sandbox_workspace_write.')), false, 'inert under a profile');
   // auto: the same profile plus the vendor reviewer.
   assert.equal(setting(auto, 'default_permissions'), '"elu_ask"'); assert.equal(setting(auto, 'approval_policy'), '"on-request"'); assert.equal(setting(auto, 'approvals_reviewer'), '"auto_review"'); assert.equal(setting(auto, 'web_search'), '"disabled"');
@@ -173,11 +178,11 @@ test('a path named twice gets one entry in the Codex profile: deny over read ove
       folders: [folder, folder, `${folder}/`, shims, denied, ...ownNames],
       protectedPaths: ['package.json', './package.json', path.join(cwd, 'package.json'), folder, shims, denied, ...ownNames] })));
     assert.equal(entries.get(folder), 'read', at); assert.equal(entries.get(path.join(cwd, 'package.json')), 'read', at); assert.equal(entries.get(shims), 'read', at);
-    assert.equal(entries.get(denied), 'deny', `${at}: nothing weakens a deny`);
+    assert.equal(accessOf(entries, denied), 'deny', `${at}: nothing weakens a deny`);
     for (const name of ownNames) assert.equal(entries.get(name), 'write', `${at}: the hand-off folder stays writable`);
     // A hand-off folder that is denied stays denied.
     const closed = filesystemOf(profileOf(codex({ mode, role, cwd, schemaFile, commonDir: common, handoff: denied, folders: [denied] })));
-    assert.equal(closed.get(denied), 'deny', at);
+    assert.equal(accessOf(closed, denied), 'deny', at);
   }
 });
 
@@ -210,7 +215,7 @@ test('a denied folder missing from the Git folder cannot stop the Codex sandbox:
     const entries = filesystemOf(profileOf(codex({ mode, role, cwd: plain, schemaFile, commonDir: none })));
     assert.deepEqual([...entries.keys()].filter(p => p === none || p.startsWith(`${none}/`)), [], `${at}: nothing named under a missing Git folder`);
     assert.equal(exists(none), false, `${at}: no Git folder is made`);
-    assert.equal(entries.get(path.resolve(personalDirectory())), 'deny', at);
+    assert.equal(accessOf(entries, personalDirectory()), 'deny', at);
     for (const name of HOME_SECRETS) assert.equal(entries.get(path.join(fs.realpathSync(os.homedir()), name)), 'deny', `${at}: ${name}`);
   }
 });

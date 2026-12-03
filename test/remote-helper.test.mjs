@@ -266,6 +266,8 @@ test("over a session of mine there, what I type goes to that session, as if type
   assert.equal(await busy('turn'), 'Sent to Codex on @second-box. Its running turn reads it at its next step.');
   assert.equal(await busy('beside'), 'Sent to Codex on @second-box. It is answered at once, beside its running turn.');
   assert.equal(await busy('soon'), 'Sent to Codex on @second-box. Its running turn reads it at its next step, or it is answered beside the turn.');
+  // One that turn would read, but that waits there behind a /model message (ends), starts when the turn ends.
+  assert.equal(await glue({ answer: () => ({ id: ID, working: true, takes: 'turn', ends: true }) }).glue.send(replied, 'and the tests'), 'Sent to Codex on @second-box. It starts when its running turn ends.');
   // A computer on an older ELU says only that it works: what it can and cannot do is said.
   assert.equal(await busy(), 'Sent to Codex on @second-box. @second-box runs an older ELU: this starts when its turn ends. Nothing reads or answers it before.');
   // A teammate's session on that computer has no agent here: every message goes to it, as before.
