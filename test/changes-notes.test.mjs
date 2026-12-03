@@ -143,6 +143,21 @@ test('Changes: a click on the + or the + key notes a line, the note stays with t
   assert.match(chat(), /lib\/price\.mjs, line 2 as it was when I wrote this note \(it has changed since\): export const price = \(value\) => value \* \(1 \+ tax\); Round it to cents/);
 });
 
+// A click on the pane's bottom border is on no row. It put the cursor on the row out of view
+// under the last one shown, folded or unfolded that file when the row was its name, and
+// scrolled to it.
+test('Changes: a click on the bottom border changes nothing; one on the last row in view moves the cursor there', async t => {
+  const s = session(t);
+  for (let n = 1; n <= 12; n++) fs.writeFileSync(path.join(s.worktree, `lib/extra${n}.mjs`), `export const extra${n} = ${n};\n`);
+  const v = await view(t, s.repo, { shows: 'extra12.mjs' });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const before = v.lines(), bottom = v.changes.atop + v.changes.height - 1, last = /extra\d+\.mjs/.exec(before.at(-1))?.[0];
+  assert.ok(last && !before.at(-1).startsWith('▌') && !before.some(line => /price\.mjs/.test(line)), `a file's name is the last row in view, lib/price.mjs's is under it:\n${before.join('\n')}`);
+  v.click(v.changes.aleft + 20, bottom); await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(v.lines(), before, 'the rows in view and the cursor stay as they were');
+  v.click(v.changes.aleft + 20, bottom - 1); await until(() => v.lines().some(line => line.startsWith('▌') && line.includes(last)), `the cursor on ${last}, the row clicked`);
+});
+
 test('Changes: the line under the mouse shows a +, and one click on that + opens its note', async t => {
   const s = session(t), v = await view(t, s.repo), at = text => v.row(text).y - v.changes.atop - 1, marked = () => v.lines().flatMap((line, index) => line.startsWith('+') ? [index] : []);
   const added = v.row(NEW), removed = v.row(OLD);
