@@ -25,7 +25,8 @@ import { viewTask } from '../lib/projects.mjs';
 // - a hundred PgUp presses that arrive at once take a few draws, and cost no more at 5x than 1.5 times what they cost at 1x;
 // - the peer daemon, idle with nothing changing, runs no Git, writes no row of the session it
 //   follows and under 4 KB/s in all (the share of a core it used is said, not held: with six
-//   processes at once on the computer it moves by more than the bar);
+//   processes at once on the computer it moves by more than the bar), and reads and writes no
+//   more at 5x than 1.5 times what it does at 1x;
 // - the window, idle on Sessions, in the chat and on the Agents tab of a project where nothing
 //   works, draws again only now and then, not at each tick (it read everything again each second,
 //   and used 4.1 to 5.5% of a core on the owner's own state on 2026-12-03, against his bar of
@@ -222,7 +223,9 @@ test('PgUp pressed a hundred times at once on the long session takes a few draws
 // ran Git for its diff (50 runs in 45 s), and a long session's two rows were written again
 // whether they changed or not (14 KB/s at 1x, 24 KB/s at 5x). A session is now looked at again
 // only once one of its files changed (lib/peer/remote.mjs lookStamp), and a row written only
-// when what it holds changed.
+// when what it holds changed. The same day a run kept both as a run and as a stopped turn (the
+// synthetic session has one, test/synthetic-session.mjs) still made every look send it again and
+// write both rows whole: 13 KB a tick each at 1x, 24 KB at 5x. It is one run, sent once.
 test('the peer daemon, idle with nothing changing, runs no Git and writes no row of the session it follows, at the session\'s size and five times it', { timeout: 600000 }, async t => {
   const runs = await runProcesses(), failures = [];
   for (const scale of [1, 5]) {
@@ -231,6 +234,18 @@ test('the peer daemon, idle with nothing changing, runs no Git and writes no row
     if (peer.git) failures.push(`${scale}x: the peer daemon, idle, ran Git ${peer.git} times`);
     if (peer.rowsWritten) failures.push(`${scale}x: the peer daemon, idle, wrote ${peer.rowsWritten} rows of the session it follows`);
     if (!(peer.writes < IDLE_WRITES)) failures.push(`${scale}x: the peer daemon, idle, wrote ${kb(peer.writes)}`);
+  }
+  assert.deepEqual(failures, []);
+});
+
+// The same day, with a run kept as a stopped turn too, the peer daemon idle read 16 KB/s at 1x and
+// 26 KB/s at 5x, and wrote 14 and 24 KB/s: each look read and wrote the rows whole, and they grow
+// with the session. What it reads and writes idle is now the same at both. Under 4 KB/s counts as 4.
+test('the peer daemon, idle with nothing changing, reads and writes no more at five times the history than 1.5 times what it does at the session\'s size', { timeout: 600000 }, async t => {
+  const runs = await runProcesses(), [one, five] = [runs[1].peer, runs[5].peer], failures = [];
+  for (const [what, at1, at5] of [['read', one.reads, five.reads], ['wrote', one.writes, five.writes]]) {
+    t.diagnostic(`idle peer daemon ${what} ${kb(at1)} at 1x and ${kb(at5)} at 5x`);
+    if (!(at5 <= GROWTH * Math.max(at1, IDLE_WRITES))) failures.push(`the peer daemon, idle, ${what} ${kb(at5)} at 5x against ${kb(at1)} at 1x`);
   }
   assert.deepEqual(failures, []);
 });

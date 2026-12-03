@@ -7,7 +7,9 @@
 // changes of them. Beside it: 2,643 job folders, 34 answers given beside a turn (all taken into the
 // record), about 1,100 run logs, the side folders of its bots' reviews of pull requests, and a
 // project of 157 sessions. scale multiplies everything that grows with the session's history;
-// the other sessions of the project stay as they are.
+// the other sessions of the project stay as they are. One of its model's runs is also kept as a
+// stopped turn, as a conductor up to 0.1.66 left a turn it found still working after its run had
+// ended by itself (lib/conductor.mjs leftTurn): the peer daemon sent that run again on every look.
 //
 // Everything is written through ELU's own functions (saveTask, saveAside, proposeTask, ...), so
 // a session made here is stored the way the code under test stores one.
@@ -130,9 +132,11 @@ export function syntheticSession(repo, id = BIG_ID, { scale = 1, logBytes = 1500
     { number: 200 + n, repo: 'sample/report', head: hex(heads, 40), state: n % 4 ? null : 'MERGED', reviews: { advisor: { head: hex(heads, 40), mustFix: n % 3 }, pair: { head: hex(heads, 40), mustFix: 0 } } }]));
   const ownerDecisions = Array.from({ length: Math.min(count('ownerDecisions'), DECISIONS_MAX) }, (_, n) => words(n, 280).replace(/\s+/g, ' '));
   const decisionChanges = Array.from({ length: Math.min(count('decisionChanges'), CHANGES_KEPT) }, (_, n) => ({ at: at(Math.floor(n * messages / count('decisionChanges')), messages), text: `Updated the task: added "${words(n, 340).replace(/\s+/g, ' ')}".`, by: 'orchestrator' }));
-  const leads = list.filter(run => run.role === 'lead'), last = leads.at(-1);
+  const leads = list.filter(run => run.role === 'lead'), last = leads.at(-1), left = leads.at(-2) ?? last;
+  // The model's run before its last, kept as a stopped turn too, with the time ELU found its turn still working.
+  const stops = [{ role: 'lead', vendor: 'claude', logFile: left.logFile, session: left.session, startedAt: left.startedAt, at: new Date(Date.parse(left.at) + 60000).toISOString(), model: 'claude-opus-5-5', tokens: left.tokens }];
   const task = { id: String(id), goal, state, worktree: place.worktree, branch: place.branch, base, createdAt: new Date(from - 60000).toISOString(), origin: 'mine', permissions: 'full',
-    runs: list, reviews: reviewRows, responses: [], messages: rows, sessions: { lead: last.session }, activeRole: state === 'running' ? 'lead' : null, activeLog: state === 'running' ? last.logFile : null,
+    runs: list, stops, reviews: reviewRows, responses: [], messages: rows, sessions: { lead: last.session }, activeRole: state === 'running' ? 'lead' : null, activeLog: state === 'running' ? last.logFile : null,
     loop: Array.from({ length: 200 }, (_, n) => ({ at: at(messages - 200 + n, messages), text: `Fixed ${n % 7}`, loop: true })),
     evidence: { results: Array.from({ length: 6 }, (_, n) => ({ name: `check-${n}`, command: `npm run check-${n}`, code: 0, at: at(messages - 1, messages) })) },
     agentChanges: [{ at: at(10, messages), text: 'Moved to Opus 5.5.' }], permissionChanges: [{ at: at(5, messages), from: 'ask', to: 'full' }], pullReviews, ownerDecisions, decisionChanges, reply: { outcome: 'done', summary: say(1, 300) } };
