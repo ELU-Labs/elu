@@ -1310,10 +1310,15 @@ test('a message my other computer sent after a /model message there is said to s
   const send = text => withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteSend', id: item.id, to: devbox.identity.key, ref: item.ref, text }));
   const queue = () => withHome(devbox.home, () => pendingRequests(project.root));
   look(); await withHome(laptop.home, () => viewTick(viewCtx));
-  await send('Check the test file too');
+  // The first is at the front, so the running turn reads it: its send says so, as before.
+  const first = await send('Check the test file too');
+  assert.deepEqual([first.working, first.takes, first.ends], [true, 'turn', undefined]);
   const model = queue().find(row => row.goal === 'Check the test file too');
   withHome(devbox.home, () => updateRequest(project.root, model.id, { model: { vendor: 'claude', model: 'sonnet' } }));
-  await pause(5); await send('And the README');
+  // The one sent after the /model message waits behind it: its send says it starts when the turn
+  // ends (ends), and takes stays what an older ELU here reads, so it says what it said before.
+  await pause(5); const second = await send('And the README');
+  assert.deepEqual([second.working, second.takes, second.ends], [true, 'turn', true]);
   look();
   assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['Check the test file too', 'end'], ['And the README', 'end']]);
   // With the /model message gone, it is at the front, and the running turn reads it at its next step.
