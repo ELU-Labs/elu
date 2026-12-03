@@ -184,6 +184,25 @@ test('a record built anew replaces the fields saved, and keeps the messages othe
 
 // A full disk refuses task.json after the lines went in: the lines are taken off again, so no
 // reader sees a message the record never saved, and the next save writes it once.
+// A record saved as a copy with a change, then saved itself as it was read, is back as it was
+// read: the copy's save was its own.
+test('a session saved as a changed copy and then as it was read is back as it was', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const before = readTask(s.repo, '7');
+  saveTask(s.repo, { ...before, state: 'running', activeRole: 'lead' });
+  assert.equal(fresh(s.repo).state, 'running');
+  before.messages.push(message(2));
+  saveTask(s.repo, before);
+  const now = fresh(s.repo);
+  assert.equal(now.state, 'answered'); assert.equal(now.activeRole, undefined);
+  assert.deepEqual(now.messages.map(row => row.text), [message(1).text, message(2).text]);
+  // Another process's change since stays: only what this one changed is set back.
+  elsewhere(s.repo, 'task => { task.budgetUsd = 3; }');
+  saveTask(s.repo, { ...before, state: 'running' }); saveTask(s.repo, before);
+  assert.deepEqual([fresh(s.repo).state, fresh(s.repo).budgetUsd], ['answered', 3]);
+});
+
 test('a save a full disk refuses leaves no line of it behind, and the next save writes it once', t => {
   const s = setup(t, { messages: [message(1)] });
   saveTask(s.repo, s.task);
