@@ -368,7 +368,11 @@ for (const kind of ['here', 'remote']) test(`a chat longer than its pane, at its
     await resizeTo(v, columns, rows); end = ends(v);
     assert.equal(end.shown, end.last, `not at its end at ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
   }
-  // Paged up by the owner: it stays on the lines he paged to, at every size.
+  // Made too small to draw, in both directions or in one, and back: still at its end.
+  for (const [columns, rows] of [[40, 10], [79, 10], [40, 20], [60, 24], [80, 12]]) {
+    await resizeTo(v, columns, rows); await resizeTo(v, 80, 24); end = ends(v);
+    assert.equal(end.shown, end.last, `not at its end after ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
+  }
   await resizeTo(v, 140, 50); chat.focus(); v.input.write('\x1b[5~'); await pause(200); v.input.write('\x1b[5~'); await pause(200);
   const first = flat(onScreen(v).shown[0]).split(' ').slice(0, 4).join(' ');
   assert.notEqual(ends(v).shown, ends(v).last, 'paged up');
@@ -377,6 +381,10 @@ for (const kind of ['here', 'remote']) test(`a chat longer than its pane, at its
     assert.notEqual(end.shown, end.last, `back at the end at ${columns}x${rows}, though he paged up`);
     assert.ok(flat(onScreen(v).shown.join('\n')).includes(first), `"${first}" left the pane at ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
   }
+  // And after the window was too small to draw.
+  await resizeTo(v, 40, 10); await resizeTo(v, 140, 50); end = ends(v);
+  assert.notEqual(end.shown, end.last, 'back at the end after 40x10, though he paged up');
+  assert.ok(flat(onScreen(v).shown.join('\n')).includes(first), `"${first}" left the pane after 40x10:\n${onScreen(v).rows.join('\n')}`);
 });
 
 // While a session here works: nothing is drawn under the owner's waiting message, and the

@@ -159,7 +159,11 @@ test('a turn that takes a message and writes no answer: the line says it read it
   await until(() => f.session().state !== 'running', 'the turn ends');
   assert.match(f.chat().at(-1).text, /Also took in what you sent while it worked: Why not merge them\?$/, 'its reply answers it');
   assert.equal(f.session().messages.filter(value => value.text?.includes(ANSWER_NOW)).length, 0, 'the reminder is no message of his in the chat');
-  assert.match(line(f, QUESTION), CARRIED);
+  // The owner's report (0.1.37 list): the line still said it carried on without answering, right
+  // above the reply that answered it. Once the reply is in, the line says when it answered.
+  assert.match(line(f, QUESTION), ANSWERED);
+  const kept = f.session().messages.find(value => value.text === QUESTION);
+  assert.ok(Date.parse(kept.answeredAt) >= Date.parse(kept.carriedOn), JSON.stringify(kept));
 });
 
 // The owner's report: he asked "ETA?" while Opus worked; it took the message, went straight to
