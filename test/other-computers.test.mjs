@@ -131,7 +131,7 @@ test('a row of a session on a computer of mine counts from what that computer sa
   assert.equal(remoteRow({ ...view, state: 'answered', since: { run: true, at: '2026-11-11T09:20:00Z' } }, 'devbox', now).time, '1m ago');
   // An earlier version says nothing: a turn that works counts from the start of its run when this machine follows it.
   assert.equal(remoteRow({ ...view, runs: [{ run: 'r1', startedAt: '2026-11-10T06:00:00Z', at: '2026-11-10T06:10:00Z' }, { run: 'r2', startedAt: '2026-11-11T09:58:00Z', at: null }] }, 'devbox', now).time, '2m00');
-  assert.equal(remoteRow(view, 'devbox', now).time, '28h00');
+  assert.equal(remoteRow(view, 'devbox', now).time, '1d04h');
 });
 
 // ---- A message from one computer of mine to another ----
