@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readBoard, addCard, editCard, removeCard, startCard, linkCards, setDone, boardColumns, fitDetail, fitCard, fitTeammateCard, teammateLabel, closeSession, reopenSession, sessionPlace } from '../lib/kanban.mjs';
+import { boardNow, readBoard, addCard, editCard, removeCard, startCard, linkCards, setDone, boardColumns, fitDetail, fitCard, fitTeammateCard, teammateLabel, closeSession, reopenSession, sessionPlace } from '../lib/kanban.mjs';
+import { projectSnapshot } from '../lib/projects.mjs';
 import { boardSlice, folderRemote, projectBoards, repoName, sessionFolders } from '../lib/kanban-repos.mjs';
 import { project, git } from './helpers.mjs';
 import { projectFolder } from '../lib/workspace.mjs';
@@ -41,6 +42,31 @@ test('cards wait in To do, follow their session once started, wait for the owner
   assert.equal(readBoard(repo).cards[0].column, 'started', 'a started card reopens to its session');
   removeCard(repo, second.id); assert.equal(readBoard(repo).cards.length, 1);
   assert.ok(fs.existsSync(path.join(repo.state, 'kanban.json'))); assert.equal(fs.existsSync(path.join(p.root, '.elu-code', 'kanban.json')), false, 'the board is not a project file');
+});
+
+// Every draw read the board while a project is open (projectSnapshot), and again while an
+// open session's Task is approved: about 20 lstat calls, a read and a parse each time, and the
+// board's done, archived and checked lists only grow (6.6 ms a read at 900 KB).
+test('the board the views show is read again only when its file changed', t => {
+  const p = project(t), repo = projectFolder(p.root), board = path.join(repo.state, 'kanban.json');
+  addCard(repo, 'Add rate limiting to login');
+  const real = fs.readFileSync; let reads = 0;
+  fs.readFileSync = function (file, ...rest) { if (String(file) === board) reads++; return real.call(this, file, ...rest); };
+  t.after(() => { fs.readFileSync = real; });
+  const first = boardNow(repo);
+  for (let draw = 0; draw < 5; draw++) { assert.equal(boardNow(repo), first); projectSnapshot(repo); }
+  assert.equal(reads, 1, 'read once for six looks and five snapshots');
+  assert.deepEqual(first.cards.map(card => card.text), ['Add rate limiting to login']);
+  assert.throws(() => first.cards.push({ id: 'x' }), TypeError, 'what the views share is never changed in place');
+  // A change to the board is seen at the next look.
+  addCard(repo, 'Write coupon docs'); reads = 0;
+  assert.deepEqual(boardNow(repo).cards.map(card => card.text), ['Add rate limiting to login', 'Write coupon docs']);
+  boardNow(repo); projectSnapshot(repo);
+  assert.equal(reads, 1);
+  assert.deepEqual(readBoard(repo).cards.map(card => card.text), ['Add rate limiting to login', 'Write coupon docs'], 'readBoard still reads it whole');
+  // With no board yet there is nothing to keep: an empty one.
+  fs.rmSync(board);
+  assert.deepEqual(boardNow(repo).cards, []);
 });
 
 test('a session with a Task is on the board as that Task, and one that waits for approval is under Needs you', () => {
