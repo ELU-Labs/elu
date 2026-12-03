@@ -181,3 +181,20 @@ test('a record built anew replaces the fields saved, and keeps the messages othe
   assert.equal(record.kind, undefined); assert.equal(record.autoSessions, undefined); assert.equal(record.goal, 'Edit');
   assert.deepEqual(lines(listFile(s.dir(), 'messages')).map(row => row.v.text), [message(1).text, 'meanwhile']);
 });
+
+// A full disk refuses task.json after the lines went in: the lines are taken off again, so no
+// reader sees a message the record never saved, and the next save writes it once.
+test('a save a full disk refuses leaves no line of it behind, and the next save writes it once', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'messages'), size = fs.statSync(file).size;
+  task.messages.push(message(2));
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (target, ...rest) { if (String(target).includes('task.json')) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return real.call(this, target, ...rest); });
+  assert.throws(() => saveTask(s.repo, task), /ENOSPC/);
+  t.mock.restoreAll();
+  assert.equal(fs.statSync(file).size, size);
+  assert.equal(fresh(s.repo).messages.length, 1);
+  saveTask(s.repo, task);
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, message(2).text]);
+});

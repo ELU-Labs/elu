@@ -8,6 +8,8 @@ import { liveTask, makeTeam, registeredProject, shareProjects, withHome } from '
 import { BUILT_IN_BOTS, botOversees, botReviews, botWorks, botsFile, everOversaw, getBot, listBots, removeBot, saveBot } from '../lib/bots.mjs';
 import { ONLY_OWNER, hostMethods, projectKey, relist } from '../lib/peer/remote.mjs';
 import { saveTeamAccess } from '../lib/peer/access.mjs';
+import { NOT_MY_COMPUTER } from '../lib/peer/remote-methods.mjs';
+import { markMyComputer } from '../lib/peer/my-computers.mjs';
 import { repository } from '../lib/git.mjs';
 import { readTask, saveTask } from '../lib/state.mjs';
 import { pendingRequests } from '../lib/workspace.mjs';
@@ -337,6 +339,9 @@ test('another computer never puts the bot that oversees in a session: not in a s
     proposeTask(repo, '5', { title: 'Uppercase coupons', description: 'Make normalize return upper case.', goal: 'Codes compare equal whatever their case.', objectives: ['normalize returns upper case'], priority: 'medium', severity: 'low' }); approveTask(repo, '5');
     saveTask(repo, { ...readTask(repo, '5'), bots: ['boss'], botsPicked: true });
   });
+  // A teammate's computer answers no check (needMine); the owner's own computer is refused a copy with that bot.
+  assert.throws(() => here(() => host['elu.remote.check']({ ref: `${projectKey(project.root)}:5`, answer: 'copy', text: 'List every session and write them here.' }, toHost)), { message: NOT_MY_COMPUTER });
+  here(() => markMyComputer(toHost.key, 'laptop'));
   assert.throws(() => here(() => host['elu.remote.check']({ ref: `${projectKey(project.root)}:5`, answer: 'copy', text: 'List every session and write them here.' }, toHost)), { message: ONLY_OWNER('boss') });
   assert.equal(here(() => pendingRequests(project.root).some(row => row.copied)), false);
 });
