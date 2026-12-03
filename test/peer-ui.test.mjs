@@ -3842,6 +3842,25 @@ test('Kanban shows teammates\' Tasks as cards in the same columns with their nam
   await new Promise(resolve => setTimeout(resolve, 3500)); assert.equal(panels.kanbanTeam.hidden, true);
 });
 
+// The line under the board is wrapped inside its box, and the box is as tall as its rows: at
+// 80 and 100 columns "/share on puts it back." was past the box's one row. The board's columns
+// end where the box starts.
+test('the note under Kanban that a project is kept off the team board shows whole at 80, 100 and 160 columns', async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const peer = fakePeer(); peer.teammateTasks = () => []; peer.boardKeptOff = () => true;
+  const v = await view(t, { repo: repository(p.root), peer, columns: 80, rows: 24 }), panels = v.panels;
+  const note = 'Kept off the team board: teammates do not see your sessions here, and theirs are not shown. /share on puts it back.';
+  await send(v, '/kanban'); await until(() => v.current.view === 'kanban' && !panels.kanbanTeam.hidden, 'the note under the board', 8000);
+  for (const [columns, rows, high] of [[80, 24, 4], [100, 30, 4], [160, 40, 3]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && panels.kanbanTeam.height === high, `the box ${high} rows high at ${columns}`, 8000);
+    v.current.screen.render();
+    const shown = v.lines().slice(panels.kanbanTeam.atop + 1, panels.kanbanTeam.atop + high - 1).map(row => row.replace(/^│\s*|\s*│\s*$/g, ''));
+    assert.equal(shown.join(' '), note, `at ${columns}:\n${shown.join('\n')}`);
+    assert.equal(panels.kanbanTeam.top, panels.kanbanBoxes[0].top + panels.kanbanBoxes[0].height);
+  }
+});
+
 // --- Kanban: teammates' sessions, one board for each repository ---
 const WEB = '1'.repeat(64), API = '2'.repeat(64);
 const teamSession = (extra = {}) => ({ repoId: WEB, id: '0123456789abcdef', title: 'Fix the cart total', column: 'progress', by: 'sara', at: ago(1), ...extra });

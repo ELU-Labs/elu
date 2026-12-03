@@ -2562,6 +2562,21 @@ test('with no project, Enter or + New session names this folder as a project fir
   assert.equal(v.current.screen.focused, panels.ask);
 });
 
+// With no project, Kanban says how to open one in a box that fits the line: at 80 columns the
+// line takes two rows and the box is one row taller, so "it." is not lost past its border.
+test('with no project, the Kanban box shows its whole line at 80 and at 120 columns', async t => {
+  const folder = temp({ after: close => resources(t).files.push(close) }), fake = fakeClis(folder), root = path.join(folder, 'start');
+  environment(t, { ...fake.env, ELU_NO_COLOR: '1' }); fs.mkdirSync(root);
+  const v = await view(t, { startDirectory: root }), panels = v.current.panels, line = 'Kanban shows one project. Open one in the Projects tab, or start elu inside it.';
+  panels.tabs[2].emit('press'); await until(() => !panels.kanbanOff.hidden, 'the Kanban box');
+  for (const [columns, rows, high] of [[80, 24, 4], [120, 30, 3]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && panels.kanbanOff.height === high, `the box ${high} rows high at ${columns}`);
+    const shown = v.frame().replace(/\x1b\[[\d;]*m/g, '').split('\n').slice(panels.kanbanOff.atop + 1, panels.kanbanOff.atop + high - 1).map(row => row.replace(/^│\s*|\s*│\s*$/g, ''));
+    assert.equal(shown.join(' '), line, `at ${columns}:\n${shown.join('\n')}`);
+  }
+});
+
 test('Tab cycles the areas and the command menu keeps focus in the message box', async t => {
   const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels;
   for (const [width, height] of [[80, 24], [160, 42]]) {
