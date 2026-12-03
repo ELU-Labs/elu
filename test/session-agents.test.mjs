@@ -237,4 +237,57 @@ test('a helper started outside ELU jobs: found by the session names its turn gav
   assert.deepEqual(agentThread(repo, task, 'proc:502').slice(-2).map(entry => `${entry.kind}:${entry.text}`), ['result:All tests pass.', 'note:It ended.']);
 });
 
+// 2026-12-02: a session that ran for days had 2,654 jobs, and each pass of the Agents tab read
+// every one's job.json, looked at each one's log four times and listed the Codex day folders for
+// each Codex agent: half a second of the window's, every two seconds.
+test('a long session: a job that ended is read once and then only looked at, until it changes; a Codex agent that is done is looked for once', t => {
+  const { repo, task, dir, codex } = fixture(t), jobs = path.join(dir, 'jobs');
+  const ended = (name, { at, line, log, by = 'lead' }) => {
+    const folder = path.join(jobs, name); fs.mkdirSync(folder, { recursive: true });
+    const startedAt = new Date(at).toISOString(), endedAt = new Date(at + 30000).toISOString();
+    fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ v: 1, name, session: '7', root: '/x', command: [line], line, cwd: '/x', mode: 'full', by, startedAt, mark: 'm', runner: null, ended: { at: endedAt, code: 0, signal: null, ranMs: 30000 }, told: { at: endedAt, how: 'turn' } }));
+    write(path.join(folder, 'output.log'), log);
+  };
+  // 3,000 jobs that ended and were told, as lib/jobs.mjs keeps them; one in a hundred ran Codex.
+  const from = Date.now() - 3 * 86400000;
+  for (let index = 0; index < 3000; index++) {
+    const agent = index % 100 === 0, name = `step-${String(index).padStart(4, '0')}`;
+    ended(name, { at: from + index * 60000, line: agent ? `codex exec --json -m gpt-6.1-sol 'Check part ${index}'` : `npm test -- part-${index}`, log: agent ? [
+      { type: 'thread.started', thread_id: `019a0000-0000-7000-8000-${String(index).padStart(12, '0')}` },
+      { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: `{"summary":"Part ${index} passes."}` } },
+    ] : `ok ${index}\n` });
+  }
+  const readFileSync = fs.readFileSync, readdirSync = fs.readdirSync; let read = [], listed = [];
+  fs.readFileSync = function (file, ...rest) { if (String(file).endsWith('job.json')) read.push(path.basename(path.dirname(String(file)))); return readFileSync.call(this, file, ...rest); };
+  fs.readdirSync = function (folder, ...rest) { if (String(folder).startsWith(codex)) listed.push(String(folder)); return readdirSync.call(this, folder, ...rest); };
+  t.after(() => { fs.readFileSync = readFileSync; fs.readdirSync = readdirSync; });
+  const first = sessionAgents(repo, task), helpers = first.filter(row => row.id.startsWith('job:step-'));
+  assert.equal(read.length, 3003); assert.ok(listed.length > 0, 'the Codex agents were looked for');
+  assert.equal(helpers.length, 30);
+  assert.deepEqual(pick(helpers.at(-1), ['kind', 'parent', 'vendor', 'model', 'state', 'summary']), { kind: 'helper', parent: 'lead', vendor: 'codex', model: 'gpt-6.1-sol', state: 'done', summary: 'Part 2900 passes.' });
+  // The next pass reads only the jobs whose end is not yet kept in their record (the fixture's
+  // three), and lists no Codex day folder. Its rows are the same, but for the fixture's job that
+  // runs, which reads as ended once its 15 s with no runner are over.
+  read = []; listed = [];
+  const settled = rows => rows.filter(row => row.id !== 'job:claude-helper');
+  assert.deepEqual(settled(sessionAgents(repo, task)), settled(first));
+  assert.deepEqual(read.sort(), ['claude-helper', 'nightly', 'review-helper']); assert.deepEqual(listed, []);
+  // One started again under its name is read again, and says what the new one does; one whose
+  // folder is gone is no longer listed.
+  fs.rmSync(path.join(jobs, 'step-2900'), { recursive: true });
+  job(dir, 'step-2900', { line: "claude -p --output-format stream-json 'Check it again'", by: 'lead', startedAt: new Date().toISOString(), log: [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, said([{ type: 'text', text: 'Checking again' }])] });
+  fs.rmSync(path.join(jobs, 'step-2800'), { recursive: true });
+  read = [];
+  const third = sessionAgents(repo, task);
+  assert.deepEqual(read.sort(), ['claude-helper', 'nightly', 'review-helper', 'step-2900']);
+  assert.deepEqual(pick(third.find(row => row.id === 'job:step-2900'), ['vendor', 'state', 'summary']), { vendor: 'claude', state: 'working', summary: 'Checking again' });
+  assert.equal(third.find(row => row.id === 'job:step-2800'), undefined);
+  assert.equal(third.filter(row => row.id.startsWith('job:step-')).length, 29);
+  // Its end, once kept in its record, is read once more and then kept.
+  const record = path.join(jobs, 'step-2900', 'job.json'), kept = JSON.parse(readFileSync(record, 'utf8')), at = new Date().toISOString();
+  fs.writeFileSync(`${record}.tmp`, JSON.stringify({ ...kept, ended: { at, code: 0, signal: null, ranMs: 1000 }, told: { at, how: 'turn' } })); fs.renameSync(`${record}.tmp`, record);
+  read = []; assert.equal(sessionAgents(repo, task).find(row => row.id === 'job:step-2900').state, 'done'); assert.ok(read.includes('step-2900'));
+  read = []; sessionAgents(repo, task); assert.ok(!read.includes('step-2900'));
+});
+
 function pick(row, keys) { return Object.fromEntries(keys.map(key => [key, row?.[key]])); }
