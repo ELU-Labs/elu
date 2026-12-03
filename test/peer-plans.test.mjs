@@ -951,3 +951,27 @@ test('every session\'s Task goes with its card, without /share, to a teammate wh
     assert.deepEqual(teammatePlans(atSara.repo.root), []); assert.deepEqual(teammatePlanParts(atSara.repo.root), []);
   });
 });
+
+// Every 5 s the daemon tells teammates the Tasks of its sessions and their cards, both from one
+// list of its sessions (sessionCards) that walks every Done and archived session of every project.
+test('the sessions told to teammates as Tasks and as cards are read once for both, and not at all while no teammate that reads them is connected', t => {
+  const crew = makeTeam(t), ana = crew.founder, sara = crew.member;
+  withHome(ana.home, () => {
+    const repo = folderProject(t), shop = cloneIn(repo, 'shop');
+    for (let id = 1; id <= 3; id++) session(repo, id, shop);
+    closeSession(repo, '3');
+    const board = path.join(repo.state, 'kanban.json'), read = fs.readFileSync;
+    let reads = 0;
+    fs.readFileSync = (file, ...rest) => { if (file === board) reads++; return read(file, ...rest); };
+    try {
+      const daemon = Object.assign(new PeerDaemon({ conductor: () => {} }), { me: ana.identity, node: { dial() {}, leave() {} } }), sent = [];
+      daemon.tellPlans(); daemon.tellCards();
+      assert.equal(reads, 0, 'with no teammate that reads them, no board is read');
+      // A look tells both from one list (tick).
+      daemon.sessions.set(sara.identity.key, { key: sara.identity.key, admitted: true, remoteHello: { plans: true, cards: 1 }, notify: method => sent.push(method) });
+      const cards = daemon.boardRows(); daemon.tellPlans(null, cards); daemon.tellCards(null, cards);
+      assert.equal(reads, 1, 'one read of the board for both');
+      assert.deepEqual(sent.sort(), ['elu.cards', 'elu.plans']);
+    } finally { fs.readFileSync = read; }
+  });
+});
