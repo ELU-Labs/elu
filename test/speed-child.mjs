@@ -1,5 +1,5 @@
 // One of ELU's three long-lived processes, run on a project test/synthetic-session.mjs made,
-// for test/speed.test.mjs: the window open on the long session, the conductor with that
+// for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab), the conductor with that
 // session's turn running, or the peer daemon with that session followed from another of the
 // owner's computers. It settles for warmMs, then sits idle for idleMs with nothing changing
 // on disk, and prints one line: SPEED {"reads": bytes read per second while idle, "ticks": how
@@ -72,8 +72,12 @@ if (mode === 'window') {
   input.write('\r');
   await until(() => rendered.session === id, 'its chat');
   await sleep(warmMs);
-  const result = await idle(idleMs, ticks);
-  say({ mode, ...result, tick: median(result.idleTicks), chat: rendered.panels.chat.getText().length });
+  // Its chat, then its Agents tab (Ctrl+A), each for half the idle time.
+  const chat = await idle(idleMs / 2, ticks), shown = rendered.panels.chat.getText().length;
+  input.write('\x01'); await until(() => rendered.sessionView === 'agents', 'its Agents tab');
+  await sleep(Math.min(warmMs, 2000));
+  const agents = await idle(idleMs / 2, ticks);
+  say({ mode, ...chat, tick: median(chat.idleTicks), shown, agents: { ...agents, tick: median(agents.idleTicks), rows: rendered.panels.agents.getText().split('\n').length } });
   process.exit(0);
 }
 

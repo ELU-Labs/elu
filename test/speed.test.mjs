@@ -64,25 +64,44 @@ function written(write) {
   return bytes;
 }
 
-test('a warm read of a long session takes under 5 ms, and saving one new message writes under 64 KB, at its size and five times it', { timeout: 600000 }, t => {
+// The session read and saved in this process, at each scale.
+const inProcess = new Map();
+function readAndSave(scale) {
+  if (inProcess.has(scale)) return inProcess.get(scale);
+  const w = world(scale);
+  const value = using(w, () => {
+    const cold = timed(() => readTask(w.repo, BIG_ID));
+    const warm = median(Array.from({ length: 7 }, () => timed(() => readTask(w.repo, BIG_ID))));
+    // A reader that changes nothing may ask for the record as kept (lib/state.mjs readTask view).
+    const kept = median(Array.from({ length: 7 }, () => timed(() => readTask(w.repo, BIG_ID, { view: true }))));
+    viewTask(w.repo, BIG_ID);
+    const view = median(Array.from({ length: 7 }, () => timed(() => viewTask(w.repo, BIG_ID))));
+    const messages = readTask(w.repo, BIG_ID).messages.length;
+    const bytes = written(() => { const fresh = readTask(w.repo, BIG_ID); fresh.messages.push({ at: new Date().toISOString(), text: 'One more message.', from: 'ELU', line: true }); saveTask(w.repo, fresh); });
+    const back = readTask(w.repo, BIG_ID);
+    return { cold, warm, kept, view, bytes, saved: back.messages.length === messages + 1 && back.messages.at(-1).text === 'One more message.' };
+  });
+  inProcess.set(scale, value); return value;
+}
+
+test('a warm read of a long session takes under 5 ms, at its size and five times it', { timeout: 600000 }, t => {
   const failures = [];
   for (const scale of [1, 5]) {
-    const w = world(scale);
+    const w = world(scale), read = readAndSave(scale);
     t.diagnostic(`${scale}x: ${w.big.messages} messages, ${w.big.runs} runs, ${w.big.jobs} jobs; the record and the files beside it ${(w.big.recordBytes / 1e6).toFixed(1)} MB; made in ${w.madeMs} ms`);
-    using(w, () => {
-      const cold = timed(() => readTask(w.repo, BIG_ID));
-      const warm = median(Array.from({ length: 7 }, () => timed(() => readTask(w.repo, BIG_ID))));
-      viewTask(w.repo, BIG_ID);
-      const view = median(Array.from({ length: 7 }, () => timed(() => viewTask(w.repo, BIG_ID))));
-      const task = readTask(w.repo, BIG_ID), messages = task.messages.length;
-      const bytes = written(() => { const fresh = readTask(w.repo, BIG_ID); fresh.messages.push({ at: new Date().toISOString(), text: 'One more message.', from: 'ELU', line: true }); saveTask(w.repo, fresh); });
-      const back = readTask(w.repo, BIG_ID);
-      t.diagnostic(`${scale}x: readTask cold ${cold.toFixed(1)} ms, warm ${warm.toFixed(2)} ms; viewTask warm ${view.toFixed(2)} ms; one new message wrote ${bytes} bytes`);
-      assert.equal(back.messages.length, messages + 1, 'the message is saved');
-      assert.equal(back.messages.at(-1).text, 'One more message.');
-      if (!(warm < WARM_READ_MS)) failures.push(`${scale}x: a warm read of the session took ${warm.toFixed(2)} ms`);
-      if (!(bytes < SAVE_BYTES)) failures.push(`${scale}x: saving one new message wrote ${bytes} bytes`);
-    });
+    t.diagnostic(`${scale}x: readTask first ${read.cold.toFixed(1)} ms, warm ${read.warm.toFixed(2)} ms, warm as kept (view) ${read.kept.toFixed(2)} ms; viewTask warm ${read.view.toFixed(2)} ms`);
+    if (!(read.warm < WARM_READ_MS)) failures.push(`${scale}x: a warm read of the session took ${read.warm.toFixed(2)} ms`);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('saving one new message to a long session writes under 64 KB, at its size and five times it', { timeout: 600000 }, t => {
+  const failures = [];
+  for (const scale of [1, 5]) {
+    const read = readAndSave(scale);
+    t.diagnostic(`${scale}x: one new message wrote ${read.bytes} bytes`);
+    assert.ok(read.saved, `${scale}x: the message is saved`);
+    if (!(read.bytes < SAVE_BYTES)) failures.push(`${scale}x: saving one new message wrote ${read.bytes} bytes`);
   }
   assert.deepEqual(failures, []);
 });
@@ -110,23 +129,42 @@ function child(w, mode, { warmMs, idleMs, ready = null }) {
   });
 }
 
-test('the conductor\'s tick and the window\'s draw cost no more at five times the history than 1.5 times what they cost, and each process idle reads under 100 KB/s', { timeout: 600000 }, async t => {
-  const worlds = [world(1), world(5)], warmMs = 4000, idleMs = 24000;
-  // The conductors first: each names itself in the record as its turn's, a write the others would read.
-  const conductors = worlds.map(w => { let ready; const started = new Promise(resolve => { ready = resolve; }); return { done: child(w, 'conductor', { warmMs, idleMs, ready }), started }; });
-  await Promise.race([Promise.all(conductors.map(row => row.started)), Promise.all(conductors.map(row => row.done))]);
-  const others = worlds.map(w => [child(w, 'window', { warmMs, idleMs }), child(w, 'peer', { warmMs, idleMs })]);
-  const [[conductor1, conductor5], [[window1, peer1], [window5, peer5]]] = await Promise.all([Promise.all(conductors.map(row => row.done)), Promise.all(others.map(pair => Promise.all(pair)))]);
-  const kb = value => `${(value / 1024).toFixed(1)} KB/s`, ms = value => value === null ? '-' : `${value.toFixed(1)} ms`;
-  for (const [scale, rows] of [[1, [window1, conductor1, peer1]], [5, [window5, conductor5, peer5]]]) {
-    t.diagnostic(`${scale}x idle reads: window ${kb(rows[0].reads)} (${rows[0].idleTicks.length} draws, median ${ms(rows[0].tick)}), conductor ${kb(rows[1].reads)} (median tick ${ms(rows[1].tick)}, a tick with every look ${ms(rows[1].fullTick)}), peer daemon ${kb(rows[2].reads)} (median tick ${ms(rows[2].tick)}); counted by ${rows[0].counter}`);
-  }
-  const failures = [];
-  const growth = (what, one, five) => { if (!(five <= GROWTH * Math.max(one, 1))) failures.push(`${what} took ${ms(five)} at 5x against ${ms(one)} at 1x (${(five / one).toFixed(2)}x)`); };
-  growth('a conductor tick with every look', conductor1.fullTick, conductor5.fullTick);
-  growth('a window draw', window1.tick, window5.tick);
-  for (const [name, row] of [['window', window1], ['conductor', conductor1], ['peer daemon', peer1], ['window at 5x', window5], ['conductor at 5x', conductor5], ['peer daemon at 5x', peer5]]) {
-    if (!(row.reads < IDLE_READS)) failures.push(`the ${name}, idle, read ${kb(row.reads)}`);
+// The window, the conductor and the peer daemon, each run at each scale, all at once (speed-child.mjs).
+let processes = null;
+function runProcesses() {
+  processes ??= (async () => {
+    const worlds = [world(1), world(5)], warmMs = 4000, idleMs = 24000;
+    // The conductors first: each names itself in the record as its turn's, a write the others would read.
+    const conductors = worlds.map(w => { let ready; const started = new Promise(resolve => { ready = resolve; }); return { done: child(w, 'conductor', { warmMs, idleMs, ready }), started }; });
+    await Promise.race([Promise.all(conductors.map(row => row.started)), Promise.all(conductors.map(row => row.done))]);
+    const others = worlds.map(w => [child(w, 'window', { warmMs, idleMs }), child(w, 'peer', { warmMs, idleMs })]);
+    const [[conductor1, conductor5], [[window1, peer1], [window5, peer5]]] = await Promise.all([Promise.all(conductors.map(row => row.done)), Promise.all(others.map(pair => Promise.all(pair)))]);
+    return { 1: { window: window1, conductor: conductor1, peer: peer1 }, 5: { window: window5, conductor: conductor5, peer: peer5 } };
+  })();
+  return processes;
+}
+const kb = value => `${(value / 1024).toFixed(1)} KB/s`, ms = value => value === null || value === undefined ? '-' : `${value.toFixed(1)} ms`;
+// Within GROWTH of what it is at 1x; under a millisecond counts as one.
+const grows = (what, one, five) => five <= GROWTH * Math.max(one, 1) ? null : `${what} took ${ms(five)} at 5x against ${ms(one)} at 1x (${(five / one).toFixed(2)}x)`;
+
+test('a tick of the conductor costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
+  const runs = await runProcesses();
+  for (const scale of [1, 5]) t.diagnostic(`${scale}x: conductor median tick ${ms(runs[scale].conductor.tick)}, a tick with every look ${ms(runs[scale].conductor.fullTick)}`);
+  assert.deepEqual([grows('a conductor tick with every look', runs[1].conductor.fullTick, runs[5].conductor.fullTick)].filter(Boolean), []);
+});
+
+test('a draw of the window open on the session costs no more at five times the history than 1.5 times what it costs, in its chat and its Agents tab', { timeout: 600000 }, async t => {
+  const runs = await runProcesses();
+  for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.tick)} in the chat (${runs[scale].window.idleTicks.length} draws), ${ms(runs[scale].window.agents.tick)} in Agents (${runs[scale].window.agents.idleTicks.length} draws)`);
+  assert.deepEqual([grows('a draw of the chat', runs[1].window.tick, runs[5].window.tick), grows('a draw of the Agents tab', runs[1].window.agents.tick, runs[5].window.agents.tick)].filter(Boolean), []);
+});
+
+test('the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s, at the session\'s size and five times it', { timeout: 600000 }, async t => {
+  const runs = await runProcesses(), failures = [];
+  for (const scale of [1, 5]) {
+    const { window, conductor, peer } = runs[scale];
+    t.diagnostic(`${scale}x idle reads: window ${kb(window.reads)} in the chat and ${kb(window.agents.reads)} in Agents, conductor ${kb(conductor.reads)}, peer daemon ${kb(peer.reads)} (median tick ${ms(peer.tick)}); counted by ${window.counter}`);
+    for (const [name, reads] of [['window in the chat', window.reads], ['window in Agents', window.agents.reads], ['conductor', conductor.reads], ['peer daemon', peer.reads]]) if (!(reads < IDLE_READS)) failures.push(`${scale}x: the ${name}, idle, read ${kb(reads)}`);
   }
   assert.deepEqual(failures, []);
 });
