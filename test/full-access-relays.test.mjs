@@ -13,6 +13,7 @@ import { answerApproval, pendingApprovals, readApprovalLog, requestApproval } fr
 import { awaitOrFull, switchedToFull } from '../lib/full-access.mjs';
 import { ADAPTERS } from '../lib/adapters/index.mjs';
 import { atomic, personalDirectory } from '../lib/util.mjs';
+import { overloadClock } from '../lib/runner.mjs';
 
 // The owner's rule: Full access is everything. A turn in it asks him nothing and is refused
 // nothing, whichever way its vendor asks: through the approval relay (lib/approval-server.mjs),
@@ -152,6 +153,24 @@ test('a session set to Full access while its turn waits on the approval relay: t
   assert.equal(task.permissions, 'full'); assert.equal(task.runs.at(-1).permissions, 'ask', 'the turn itself had started in Ask for approval');
 });
 
+test('a session set to Full access while its turn works stays so once the turn launches its vendor again after an overload: what the next launch asks is allowed', { timeout: 90000 }, async t => {
+  const kept = overloadClock.waits; overloadClock.waits = [300, 300, 300]; t.after(() => { overloadClock.waits = kept; });
+  const hold = path.join(fs.realpathSync(os.tmpdir()), `elu-code-full-hold-${process.pid}-${Date.now()}`); fs.writeFileSync(hold, ''); t.after(() => fs.rmSync(hold, { force: true }));
+  // The first launch is held, then ends with 529 Overloaded; the second asks through the relay.
+  const f = setup(t, { mode: 'relay', intent: 'answer', asks: [PUSH], overloaded: 1, hold, wait: 4, tells: true });
+  const run = f.controller.ask('Ship it', null, { permissions: 'ask' });
+  for (let at = Date.now(); !readTask(f.controller.repo, run.id).activeLog; await sleep(25)) assert.ok(Date.now() - at < 30000, 'the first launch started');
+  await sleep(50);
+  f.controller.setPermissions(run.id, 'full');
+  await sleep(50); fs.rmSync(hold, { force: true });
+  const task = await run.finished;
+  assert.equal(task.state, 'answered', JSON.stringify(task.error));
+  assert.equal(task.runs.filter(row => row.overloaded).length, 1, 'the first launch was overloaded');
+  assert.deepEqual(task.approvals.map(row => [row.tool, row.decision, row.by]), [['Bash', 'allow', 'full']]);
+  assert.deepEqual(rows(path.join(f.fake.dir, 'ran.jsonl')), [PUSH.input], 'the push ran');
+  assert.equal(task.runs.at(-1).permissions, 'ask', 'the launch again kept the mode the turn started with');
+});
+
 for (const [started, label] of [['ask', 'Ask for approval'], ['auto', 'Approve for me']]) test(`a session set to Full access while its turn, started in ${label}, asks on Claude Code's own output: the question that waits is allowed, and so are the removal, the MCP tool and the host after it`, { timeout: 90000 }, async t => {
   const asks = [PUSH, REMOVE, TOOL, HOST];
   const f = setup(t, { mode: 'answer', hostAsks: asks });
@@ -196,6 +215,11 @@ test('only a turn that began below Full access because its session was below it 
   // The session had Full access before the turn began, and the turn runs below it: it was lowered on purpose.
   assert.equal(switchedToFull(session({ permissionChanges: [{ at: earlier, from: 'ask', to: 'full' }] }), 'lead'), false);
   assert.equal(switchedToFull(session({ permissionChanges: [] }), 'lead'), false);
+  // The turn launched its vendor again after the switch (an overload, an account move): it is the
+  // same turn, begun before the switch. A record left by an earlier turn's launches is not this turn's.
+  const relaunched = '2026-11-13T10:06:00.000Z';
+  assert.equal(switchedToFull(session({ activeSince: relaunched, activeTurn: { since: began, at: relaunched } }), 'lead'), true);
+  assert.equal(switchedToFull(session({ activeSince: relaunched, activeTurn: { since: earlier, at: began } }), 'lead'), false);
   // The owner's report: set to Full access while the turn worked, it allowed each call, until
   // he asked "ETA?" in the chat and the turn took it; from then on it asked him for each again.
   // A message the turn took while it worked began no turn: it stays lifted.
