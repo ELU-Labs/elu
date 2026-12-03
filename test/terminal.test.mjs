@@ -926,6 +926,39 @@ test('a session’s chat keeps the lines the owner reads by what they are, while
   assert.equal(top(), 'Cart note 40', 'and through every draw after');
 });
 
+// Each reply of the model has its turn's steps above it, folded into one line of their own:
+// the entry he reads is still the one at the top when a turn ends and the 80-entry window slides.
+test('a session’s chat keeps the entry the owner reads at the top when replies have their steps above them and a turn ends', { timeout: 60000 }, async t => {
+  const p = setup(t), start = Date.now() - 3600000, at = s => new Date(start + s * 1000).toISOString(), dir = taskDir(p.repo, '1'), result = { outcome: 'done', intent: 'answer', summary: 'Answered.', question: null, choices: [], comments: [], responses: [] };
+  // Turn k: his "Cart note k", then a lead run whose log has one Read step and the reply "Reply k".
+  const turns = upTo => {
+    fs.mkdirSync(dir, { recursive: true }); const messages = [], runs = [];
+    for (let k = 1; k <= upTo; k++) {
+      messages.push({ at: at(k * 10), text: `Cart note ${k}` });
+      const logFile = path.join(dir, `lead-${k}.jsonl`);
+      if (!fs.existsSync(logFile)) fs.writeFileSync(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'assistant', message: { id: `msg_${k}`, model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `toolu_${k}`, name: 'Read', input: { file_path: 'src/coupon.mjs' } }] }, parent_tool_use_id: null }, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `toolu_${k}`, content: 'ok' }] }, parent_tool_use_id: null }, { type: 'result', result: JSON.stringify({ summary: `Reply ${k}` }) }].map(row => JSON.stringify(row)).join('\n') + '\n');
+      runs.push({ role: 'lead', vendor: 'claude', model: 'claude-opus-5-5', startedAt: at(k * 10 + 1), at: at(k * 10 + 5), logFile });
+    }
+    return { messages, runs };
+  };
+  saveTask(p.repo, { id: '1', kind: 'conversation', goal: 'Cart note 1', state: 'answered', worktree: p.root, branch: null, base: null, createdAt: at(10), reviews: [], responses: [], sessions: {}, result, ...turns(50) });
+  const v = await view(t, { repo: p.repo }), chat = v.current.panels.chat;
+  const bare = line => (line ?? '').replace(/\x1b\[[\d;]*m/g, '').replace(/^\s*[┃▌│]/, '').trim();
+  const top = () => bare(chat._clines?.[chat.childBase]), lineOf = text => (chat._clines ?? []).findIndex(line => bare(line) === text);
+  await selectRow(v, /Cart note/);
+  await until(() => /Reply 50/.test(chat.getContent()) && chat.getScrollPerc(true) === 100, 'the chat at its end');
+  assert.match(chat.getContent(), /▸ 1 step/, 'each reply has its steps above it');
+  for (const [target, n] of [['Cart note 25', 51], ['Cart note 40', 52]]) {
+    const to = lineOf(target); assert.ok(to > 0, `${target} is in the chat`);
+    v.input.write(`\x1b[<64;${chat.aleft + 3};${chat.atop + 3}M`.repeat(chat.childBase - to)); await until(() => top() === target, `${target} at the top`); await pause(200);
+    // One more turn ends: two entries arrive, and the two oldest leave the 80 the chat shows.
+    saveTask(p.repo, { ...readTask(p.repo, '1'), ...turns(n) });
+    await until(() => new RegExp(`Reply ${n}\\b`).test(chat.getContent()) && !new RegExp(`Cart note ${n - 40}\\b`).test(chat.getContent()), `turn ${n} in, Cart note ${n - 40} gone`); await pause(300);
+    assert.equal(top(), target, `${target} stays at the top of the pane`);
+    v.input.write(`\x1b[<65;${chat.aleft + 3};${chat.atop + 3}M`.repeat(600)); await until(() => chat.getScrollPerc(true) === 100, 'back at the end'); await pause(150);
+  }
+});
+
 test('the wheel on a dialog\'s list moves a row a step and draws once a frame, not once a step', { timeout: 30000 }, async t => {
   const p = setup(t), v = await view(t, { repo: p.repo, loginItem: { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) } });
   await send(v, '/schedule'); await until(() => modal(v, 'When') && dialogRows(v, 'When').length === 8, 'the list of times');
