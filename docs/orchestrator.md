@@ -121,7 +121,9 @@ Never, at any level:
   with `/orchestrator` and `/computers`, which you type.
 
 Every action it takes is a line in its action log, `~/.config/elu-code/orchestrator/actions.jsonl`,
-and says when it spoke as you. `/orchestrator` lists the last ones.
+and says when it spoke as you. `/orchestrator` lists the last ones. What it only looked at
+(listing and reading sessions) moves to `actions-old.jsonl` beside it a day later, once the
+log is over a megabyte; what it did or tried stays in `actions.jsonl`.
 
 ### Your word in your sessions
 

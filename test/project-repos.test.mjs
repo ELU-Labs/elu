@@ -5,7 +5,7 @@ import path from 'node:path';
 import { temp, project, fakeClis, git, command, CLI, autoApprove } from './helpers.mjs';
 import { ProjectController, modelName, speaker, setServer } from '../lib/projects.mjs';
 import { projectFolder, nearbyRepositories } from '../lib/workspace.mjs';
-import { tasks, projectMark, taskDir } from '../lib/state.mjs';
+import { tasks, projectMark, taskDir, readTask } from '../lib/state.mjs';
 import { compile as claude, parse as parseClaude } from '../lib/adapters/claude.mjs';
 import { defaultConfig, parseConfig, validateConfig } from '../lib/config.mjs';
 import { serverNote, sweepServers, writeServers, ADD_NOTE } from '../lib/mcp.mjs';
@@ -42,11 +42,13 @@ test('a project is a name: its lead finds a repository elsewhere in home and edi
   const calls = fs.readFileSync(f.fake.calls, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.vendor === 'claude' && row.args.includes('--json-schema'));
   assert.ok(calls[0].args.includes('--add-dir') && calls[0].args[calls[0].args.indexOf('--add-dir') + 1] === f.home);
   assert.ok(calls.slice(1).every(row => !row.args.includes('--add-dir')));
-  // The record stays with the project, and a tampered one is refused.
+  // The record stays with the project, and a tampered one is refused: left out of the list,
+  // never the list with it.
   assert.equal(f.controller.snapshot().tasks[0].repository, f.repo);
   const file = path.join(taskDir(f.controller.repo, task.id), 'task.json'), saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ ...saved, worktree: path.join(f.home, 'elsewhere') }));
-  assert.throws(() => tasks(f.controller.repo), /Invalid task record/);
+  assert.throws(() => readTask(f.controller.repo, task.id), /Invalid task record/);
+  assert.deepEqual(tasks(f.controller.repo).map(row => row.id), []);
 });
 
 test('the lead may change only a repository in home, never a plain folder or home itself', t => {
