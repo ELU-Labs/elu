@@ -13,7 +13,7 @@ import { shareProjects } from './peer-helpers.mjs';
 import { markMyComputer } from '../lib/peer/my-computers.mjs';
 import { NOT_MINE, UPDATE, UPDATE_LIST, hostMethods, hostTick, listTick, projectKey, relist, remoteCommand, remoteConnected, remoteMachines, remoteSessions, viewMethods, viewTick, watchId } from '../lib/peer/remote.mjs';
 import { repository } from '../lib/git.mjs';
-import { EluCodeError } from '../lib/util.mjs';
+import { EluCodeError, atomic, personalDirectory } from '../lib/util.mjs';
 import { saveTeamAccess } from '../lib/peer/access.mjs';
 import { leaveOp, merge, readLog } from '../lib/peer/roster.mjs';
 import { otherSessions } from '../lib/peer/session-tools.mjs';
@@ -2611,4 +2611,80 @@ test('a long session followed from my other computer by two ids is looked at eve
   assert.equal(parsed.length, 1, 'read once for both ids');
   const now = events().slice(before);
   for (const id of [started.id, record.second]) assert.ok(now.find(item => item.id === id)?.events.some(event => event.type === 'entry' && event.text === 'Also lower case'), `the new message goes to ${id === started.id ? 'the first' : 'the second'} id`);
+});
+
+// 2026-12-02: the devbox's peer daemon followed its one long session (a 19.7 MB record, 4,500
+// messages) under two ids, and every 2 s built the whole of its view once for each id, about
+// 112 ms each. It also read all 108 rows of the sessions it follows again every tick.
+test('a session followed from my other computer by two ids is looked at once a tick for both, each from where its viewer paged up to, and a row is read again only when its file changes', async t => {
+  const { team, laptop, devbox } = machines(t);
+  const project = withHome(devbox.home, () => { const project = registeredProject(t); saveTeamAccess(team.teamId, { root: project.root }); shareProjects(devbox.identity.key, laptop.identity.key); return project; });
+  withHome(laptop.home, () => { shareProjects(laptop.identity.key, devbox.identity.key); });
+  const toHost = connection(laptop.identity.key), hostCtx = context(devbox.identity, { [laptop.identity.key]: toHost });
+  const host = hostMethods(hostCtx);
+  const toViewer = connection(devbox.identity.key), viewCtx = context(laptop.identity, { [devbox.identity.key]: toViewer });
+  toViewer.request = (method, params) => withHome(devbox.home, () => host[method](params, toHost));
+  const started = await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteStart', to: devbox.identity.key, text: 'Make coupons upper case', permissions: 'ask' }));
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events').flatMap(([, params]) => params.items);
+  const of = (items, id) => items.filter(item => item.id === id).flatMap(item => item.events);
+  const places = list => list.filter(event => event.type === 'entry').map(event => event.n);
+  // A long chat: 200 messages, more than a first look sends.
+  const { repo, requests, hostRows } = withHome(devbox.home, () => {
+    const { repo } = liveTask(project.root, { id: '1', goal: 'Make coupons upper case', state: 'running' });
+    const [request] = pendingRequests(project.root); updateRequest(project.root, request.id, { state: 'running', taskId: '1' });
+    const task = readTask(repo, '1'); task.messages = Array.from({ length: 200 }, (_, n) => ({ at: new Date(Date.now() - 200000 + n * 1000).toISOString(), text: `Message ${n + 1}` })); saveTask(repo, task);
+    return { repo, requests: path.join(personalDirectory(), 'requests'), hostRows: peerFile('remote', 'host') };
+  });
+  let before = events().length;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  const first = of(events().slice(before), started.id), total = Math.max(...places(first));
+  assert.ok(total > 200);
+  assert.deepEqual(places(first), Array.from({ length: 80 }, (_, n) => total - 79 + n), 'the first id is sent the newest 80');
+  // What one look reads of the session: its files and what waits to run in its project.
+  const reads = [], realRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) { reads.push(String(file)); return realRead.call(this, file, ...rest); });
+  const ofSession = () => reads.filter(file => file.startsWith(repo.state) || file.startsWith(requests)).sort();
+  reads.length = 0;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  const one = ofSession();
+  assert.ok(one.some(file => file.startsWith(requests)), 'a look reads what waits to run');
+  // The same session followed by a second id, whose viewer paged up to the first message.
+  const second = withHome(devbox.home, () => {
+    const row = { ...JSON.parse(realRead(path.join(hostRows, `${started.id}.json`), 'utf8')), id: crypto.randomUUID(), seq: 0, seen: {}, from: 1 };
+    delete row.diffAt; delete row.diffMark; delete row.diffSize;
+    fs.writeFileSync(path.join(hostRows, `${row.id}.json`), JSON.stringify(row));
+    return row.id;
+  });
+  reads.length = 0; before = events().length;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  assert.deepEqual(ofSession(), one, 'two ids cost one look');
+  const both = events().slice(before), seen = of(both, second);
+  assert.deepEqual(places(seen), Array.from({ length: total }, (_, n) => n + 1), 'the second id is sent the chat from where its viewer paged up to');
+  assert.deepEqual(places(of(both, started.id)), [], 'the first is sent none again');
+  const told = list => { const { seq: _seq, at: _at, ...state } = list.find(event => event.type === 'state'); return state; };
+  assert.deepEqual(told(seen), told(first), 'both are told the same state');
+  assert.ok(seen.some(event => event.type === 'diff'), 'and the second its diff');
+  // A row is read again only when its file changed: a save is a new file.
+  const rowReads = () => reads.filter(file => file.startsWith(hostRows) && file.endsWith('.json'));
+  withHome(devbox.home, () => hostTick(hostCtx));
+  reads.length = 0;
+  withHome(devbox.home, () => { for (let tick = 0; tick < 3; tick++) hostTick(hostCtx); });
+  assert.deepEqual(rowReads(), [], 'rows that stay the same are not read again');
+  // A message saved there shows at the next look, under both ids, from one look.
+  withHome(devbox.home, () => { const task = readTask(repo, '1'); task.messages.push({ at: new Date().toISOString(), text: 'Also lower case' }); saveTask(repo, task); });
+  before = events().length;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  for (const id of [started.id, second]) assert.ok(of(events().slice(before), id).some(event => event.type === 'entry' && event.text === 'Also lower case'), `the new message goes to ${id === second ? 'the second' : 'the first'} id`);
+  // A row changed on disk is read again: one last seen more than a week ago is let go. (The
+  // looks that sent the message saved both rows, so the tick after them reads both once.)
+  withHome(devbox.home, () => hostTick(hostCtx));
+  const file = path.join(hostRows, `${second}.json`), old = new Date(Date.now() - 8 * 24 * 3600000).toISOString();
+  atomic(file, { ...JSON.parse(realRead(file, 'utf8')), createdAt: old, updatedAt: old });
+  reads.length = 0;
+  withHome(devbox.home, () => hostTick(hostCtx));
+  assert.deepEqual(rowReads(), [file], 'only the changed row is read');
+  assert.equal(fs.existsSync(file), false, 'and it is let go');
+  before = events().length;
+  withHome(devbox.home, () => { const task = readTask(repo, '1'); task.messages.push({ at: new Date().toISOString(), text: 'One more' }); saveTask(repo, task); hostTick(hostCtx); });
+  assert.deepEqual(events().slice(before).map(item => item.id), [started.id], 'the first id is still followed');
 });

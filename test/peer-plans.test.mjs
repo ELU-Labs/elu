@@ -130,6 +130,31 @@ test('this machine tells the Task each session of a shared project is working on
   });
 });
 
+// 2026-12-02: the peer daemon tells each session's Tasks every 5 s, and read the whole record of
+// each session with a Task twice for it, uncached: a long session's 19.7 MB record about every 6 s.
+test('the Tasks told are read from each session\'s record once, and again only when it changes', t => {
+  withHome(newHome(t), () => {
+    createIdentity({ name: 'sara' });
+    const now = Date.now(), app = registeredProject(t, { origin: ORIGIN }), repo = repository(app.root);
+    share(app.root, { handle: 'app' });
+    writePlans(app.root, 1, [plan({ id: 't-00000001' })]);
+    const record = { id: '1', kind: 'conversation', base: null, branch: null, worktree: app.root, goal: 'Fix it', state: 'answered', createdAt: iso(now), runs: [{ role: 'lead', vendor: 'claude', model: 'claude-opus-5-5', at: iso(now) }], reviews: [], messages: [], sessions: {} };
+    saveTask(repo, record);
+    const file = path.join(repo.state, 'tasks', '1', 'task.json'), reads = [], realRead = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', function (target, ...rest) { if (String(target) === file) reads.push(target); return realRead.call(this, target, ...rest); });
+    const who = () => planRows(now).find(task => task.id === 't-00000001')?.who;
+    assert.equal(who(), 'Opus 5.5');
+    assert.equal(reads.length, 1, 'read once, for whose chat it is and the model that works on it');
+    for (let look = 0; look < 3; look++) assert.equal(who(), 'Opus 5.5');
+    assert.equal(reads.length, 1, 'not read again while it stays the same');
+    // A change to it is read at the next look.
+    saveTask(repo, { ...record, runs: [...record.runs, { role: 'lead', vendor: 'claude', model: 'claude-sonnet-5', at: iso(now, -1000) }] });
+    reads.length = 0;
+    assert.notEqual(who(), 'Opus 5.5');
+    assert.equal(reads.length, 1);
+  });
+});
+
 test('Tasks go only to teammates on a team the project is shared with, again when they change, and not at all to a build that does not read them', async t => {
   const crew = makeTeam(t), ana = crew.founder.identity, sara = crew.member, bob = withHome(newHome(t), () => createIdentity({ name: 'bob' })), li = withHome(newHome(t), () => createIdentity({ name: 'li' }));
   await withHome(sara.home, async () => {

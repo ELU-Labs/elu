@@ -491,6 +491,32 @@ test('a quiet check, like a quiet model turn, is never stopped by the conductor,
   assert.deepEqual([retried.state, retried.attempts, retried.continuationTaskId, retried.reason], ['queued', 1, '4', 'It stopped making progress. Retrying.']);
 });
 
+// A long session's record runs to tens of MB and the conductor looks twice a second: it reads
+// the record again only when it changed, and a step that changed is seen at the next tick.
+test('the conductor reads a running session\'s record again only when it changed, and sees a changed step at the next tick', async t => {
+  const p = setup(t), conductor = new Conductor({ stallMs: 50 }), stops = [];
+  const controller = { repo: p.repo, stop: async (id, message) => { stops.push([id, message]); } };
+  const log = path.join(p.parent, '1.log'); fs.writeFileSync(log, 'started\n');
+  fs.mkdirSync(path.join(p.repo.state, 'tasks', '1'), { recursive: true });
+  const record = { id: '1', kind: 'conversation', base: null, branch: null, worktree: p.repo.root, goal: 'Run the checks', state: 'running', activeRole: 'checks', activeLog: log, createdAt: new Date().toISOString(), owner: { pid: process.pid, identity: null }, runs: [], sessions: {}, reviews: [], responses: [], messages: [] };
+  saveTask(p.repo, record);
+  conductor.runs.set('1', { root: p.root, requestId: null, taskId: '1', goal: 'Run the checks', origin: null, attempts: 0, controller, quietSince: Date.now(), mark: null });
+  const file = path.join(p.repo.state, 'tasks', '1', 'task.json'), read = t.mock.method(fs, 'readFileSync');
+  const reads = () => read.mock.calls.filter(call => call.arguments[0] === file).length;
+  for (let tick = 0; tick < 5; tick++) conductor.watch();
+  assert.equal(reads(), 1, 'five ticks over an unchanged record read it once');
+  // Quiet for three hours while the checks run: a check is never stopped.
+  conductor.runs.get('1').quietSince -= 3 * 3600 * 1000; conductor.watch();
+  assert.deepEqual(stops, []);
+  // The checks end and leave the log to no step: the next tick reads the record and sees that.
+  saveTask(p.repo, { ...record, activeRole: null });
+  conductor.watch();
+  assert.equal(reads(), 2, 'the changed record is read at the next tick');
+  conductor.runs.get('1').quietSince -= 3 * 3600 * 1000; conductor.watch();
+  assert.deepEqual(stops, [['1', 'No progress for 1 minutes. Retrying.']], 'quiet with no step holding it, the log is stalled as before');
+  assert.equal(reads(), 2);
+});
+
 // The owner's case, through the conductor: the project's test suite runs as a check and prints
 // nothing for longer than the stall time.
 test('a check that prints nothing for longer than the stall time runs to its end and passes', async t => {
