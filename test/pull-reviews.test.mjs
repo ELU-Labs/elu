@@ -110,7 +110,10 @@ test("a bot whose review fails says so in the chat, its Task lists it unreviewed
 });
 
 // A gh that answers for #7 of acme/shop, and for any other pull request state.pulls names: gh pr create prints its address, as
-// gh does; gh pr view and gh pr diff read state (its head commit, its diff).
+// gh does; gh pr view and gh pr diff read state (its head commit, its diff). The lead's commands
+// name it first on PATH (ghFirst): the fake Claude Code runs each with the system's folders first,
+// as Claude Code's shell snapshot does, and on a computer with gh in /usr/bin that one would answer.
+const ghFirst = f => `PATH=${JSON.stringify(f.fake.dir)}:$PATH`;
 const URL = 'https://github.com/acme/shop/pull/7';
 const PR_DIFF = 'diff --git a/src/pr-seven.mjs b/src/pr-seven.mjs\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/pr-seven.mjs\n@@ -0,0 +1,2 @@\n+export const fromPullRequest = 7;\n+export const helper = true;\n';
 function fakeGh(f) {
@@ -136,7 +139,7 @@ test('a pull request the lead opens with gh pr create from a helper folder is re
   const f = setup(t, 'normal');
   const helper = path.join(f.parent, 'helper-worktree'); fs.mkdirSync(helper);
   const gh = fakeGh(f);
-  f.mode('normal', { intent: 'answer', commands: [`cd ${JSON.stringify(helper)} && gh pr create --title Coupons --body Done`] });
+  f.mode('normal', { intent: 'answer', commands: [`cd ${JSON.stringify(helper)} && ${ghFirst(f)} gh pr create --title Coupons --body Done`] });
   const own = runner.createConversation(f.repo, f.controller.draftConfig, 'Open the coupons pull request', { permissions: 'auto', bots: ['critic'] });
   saveTask(f.repo, { ...readTask(f.repo, own.id), state: 'answered' });
   const done = await f.controller.ask('Open it from the helper folder.', own.id).finished;
@@ -243,7 +246,7 @@ test('a long turn has its pull requests reviewed while it works, not only when i
   const clock = { ...runner.longTurnClock }; Object.assign(runner.longTurnClock, { after: 1000, every: 400 }); t.after(() => Object.assign(runner.longTurnClock, clock));
   const f = setup(t, 'normal');
   fakeGh(f);
-  f.mode('normal', { intent: 'answer', commands: ['gh pr create --title Coupons --body Done', 'sleep 6'] });
+  f.mode('normal', { intent: 'answer', commands: [`${ghFirst(f)} gh pr create --title Coupons --body Done`, 'sleep 6'] });
   const own = runner.createConversation(f.repo, f.controller.draftConfig, 'Open the coupons pull request', { permissions: 'auto', bots: ['critic'] });
   saveTask(f.repo, { ...readTask(f.repo, own.id), state: 'answered' });
   const done = await f.controller.ask('Open it, then wait for the checks.', own.id).finished;
