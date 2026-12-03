@@ -112,11 +112,14 @@ test('a branch that merged main, whose own work main already holds, has nothing 
   assert.deepEqual(said(task), []);
   assert.deepEqual(taskPatch(f.repo, task.id).files.map(row => row.path), ['src/coupon.mjs']);
   assert.doesNotThrow(() => assertReady(task));
-  // A bot the owner asks about the edits is given the same change.
+  // A bot the owner asks about the edits is given the same change: one changed file, the same
+  // diff (it reads it from a file of the turn, which goes when the turn ends), and nothing of main's.
   const answered = await f.controller.ask('why is it uppercase?', first.id, { bot: 'reviewer' }).finished;
   assert.notEqual(answered.state, 'blocked', JSON.stringify(answered.error));
   const chat = f.inputs('claude').filter(row => row.input.includes('You are @reviewer, a bot in a chat')).at(-1)?.input ?? '';
-  assert.match(chat, /"path":"src\/coupon\.mjs"/); assert.doesNotMatch(chat, /data\/(?:one|two|three)\.json/);
+  const { change } = contextOf(chat);
+  assert.deepEqual(change.counts, { changed: 1 }); assert.equal(change.diffBytes, Buffer.byteLength(source.patch));
+  assert.doesNotMatch(chat, /data\/(?:one|two|three)\.json/);
 });
 
 test('a change of its own its model cannot take in one piece is reviewed in parts, as one review whose findings go to the agent', async t => {

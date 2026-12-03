@@ -69,7 +69,7 @@ test('/permissions offers the modes, the default, and the folders the model may 
 test('/computer runs alone, and offers name, then default to go back to the host name', () => {
   const computer = COMMANDS.find(row => row.name === 'computer');
   assert.equal(computer?.usage, '/computer [name NAME]'); assert.equal(needsArgument(computer), false, 'bare /computer says the name');
-  assert.deepEqual(commandMatches('/comp').map(row => row.name), ['computer']);
+  assert.deepEqual(commandMatches('/comp').map(row => row.name), ['computer', 'computers']);
   assert.deepEqual(argumentMatches('/computer ', ctx).map(row => `${row.value} · ${row.description} · ${row.more}`), ['/computer name · Rename this computer: name NAME, or name default for its host name · true']);
   assert.deepEqual(argumentMatches('/computer name ', ctx).map(row => `${row.value} · ${row.description} · ${row.more}`), ['/computer name default · Go back to its host name · false']);
   assert.deepEqual(values('/computer name studio '), []);
