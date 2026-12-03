@@ -15,7 +15,7 @@ import { projectFolder } from '../lib/workspace.mjs';
 import { saveTold, teammateProjects, toldProjects } from '../lib/peer/shared.mjs';
 import { hostMethods, listTick, relist, remoteMachines, viewMethods } from '../lib/peer/remote.mjs';
 import { remoteSessions as remoteGlue } from '../lib/terminal-remote.mjs';
-import { rowTitle } from '../lib/board.mjs';
+import { barColumns, boardRows, rowTitle } from '../lib/board.mjs';
 import * as peerFacade from '../lib/peer/index.mjs';
 import { shareProjects } from './peer-helpers.mjs';
 import { notesRows, notesTick, takeNotes } from '../lib/peer/notes.mjs';
@@ -109,6 +109,14 @@ test('a computer whose join recorded no folder, with one project, has it as the 
   assert.deepEqual(await listed(a, b), ['Check the GPU']);
   const onA = sessionsShown(a, elu.root, names);
   assert.ok(onA.includes('# On gpubox · ben') && onA.includes('Check the GPU'), JSON.stringify(onA));
+  // His sessions of it are of ELU here (localRoot): with ana's own, one project, so no row of the list names it.
+  const status = { key: a.identity.key, teams: [{ members: Object.entries(names).map(([key, value]) => ({ key, ...value })) }] };
+  const glue = remoteGlue({ facade: peerFacade, peerRead: () => status, peerCommand: async () => ({}), chatMessage: () => '', ink: text => text, colour: false, roots: () => [elu.root] });
+  const theirs = withHome(a.home, () => glue.sections(Date.now(), elu.root).filter(line => line.row && !line.inProject).map(line => line.row));
+  assert.ok(theirs.length && theirs.every(row => row.root !== elu.root && row.localRoot === elu.root), JSON.stringify(theirs.map(row => [row.root, row.localRoot])));
+  const own = withHome(a.home, () => boardRows(dashboardSnapshot().projects.filter(row => row.root === elu.root).map(row => ({ activity: [], ...row })), Date.now()));
+  assert.ok(own.some(row => row.project === 'ELU') && theirs.every(row => row.project === 'ELU'));
+  assert.deepEqual(barColumns([...own, ...theirs], 40), { project: 0, clock: 0 });
 });
 
 test('a computer whose one project is its home folder has it as the team\'s project too', async t => {
