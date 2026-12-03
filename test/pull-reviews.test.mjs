@@ -457,3 +457,95 @@ test('the record keeps every open pull request and its reviews, however many cam
   const merged = Object.values(kept).filter(row => row.state === 'MERGED').map(row => row.number);
   assert.equal(merged.length, PULLS_KEPT); assert.ok(!merged.includes(1) && merged.includes(PULLS_KEPT + 4));
 });
+
+// 2026-11-23: every Claude account a session's bot used was at its weekly limit for two days, and
+// each look at the session's pull requests started that bot again at once, to fail in two
+// seconds: 166 times in six hours, and up to ELU 0.1.54 six runs each time, 620 in two hours.
+test('a bot that fails rests longer after each failure in a row, until its limit resets when that is known, and stops after a few', () => {
+  const { holdClock, noteReviewEnd, botHeld } = pullReviews, now = Date.parse('2026-11-23T12:00:00Z'), value = { held: {} };
+  const rests = [];
+  for (let n = 1; n < holdClock.stopAfter; n += 1) {
+    assert.equal(noteReviewEnd(value, { bot: 'critic', failed: 'stream disconnected.' }, now), null);
+    rests.push(Date.parse(value.held.critic.until) - now);
+    assert.deepEqual(botHeld(value, 'critic', now), { stopped: false, until: now + rests.at(-1), failures: n, reason: 'stream disconnected.' });
+    assert.equal(botHeld(value, 'critic', now + rests.at(-1)), null, 'free once its rest ends');
+  }
+  assert.deepEqual(rests, [1, 2, 4, 8].map(minutes => minutes * 60000).slice(0, holdClock.stopAfter - 1));
+  const line = noteReviewEnd(value, { bot: 'critic', failed: 'stream disconnected.' }, now);
+  assert.equal(line, `@critic stopped reviewing this session's pull requests after ${holdClock.stopAfter} failed reviews in a row. The last: stream disconnected. To start it again, write to @critic here.`);
+  assert.equal(botHeld(value, 'critic', now + 365 * 86400000).stopped, true, 'stopped until the owner starts it');
+  assert.equal(noteReviewEnd(value, { bot: 'critic', failed: 'stream disconnected.' }, now), null, 'said once');
+  assert.equal(value.held.critic.failures, holdClock.stopAfter);
+  // A review it finishes ends its rest, a stop too.
+  assert.equal(noteReviewEnd(value, { bot: 'critic', result: {} }, now), null);
+  assert.deepEqual(value.held, {});
+  // The longest rest is holdClock.most; a limit whose reset its vendor named holds until then.
+  for (let n = 0; n < 3; n += 1) noteReviewEnd(value, { bot: 'pair', failed: 'limit.' }, now);
+  const saved = holdClock.stopAfter; holdClock.stopAfter = 100;
+  try { for (let n = 0; n < 10; n += 1) noteReviewEnd(value, { bot: 'pair', failed: 'limit.' }, now); } finally { holdClock.stopAfter = saved; }
+  assert.equal(Date.parse(value.held.pair.until) - now, holdClock.most);
+  noteReviewEnd(value, { bot: 'other', failed: 'Every Claude account is at its limit.', until: now + 2 * 86400000 }, now);
+  assert.equal(botHeld(value, 'other', now + 86400000).until, now + 2 * 86400000);
+});
+
+test("a bot whose pull request reviews keep failing is not started again while it rests, is started again when its rest ends, stops after a few failures in a row with one line saying why, and starts again when the owner writes to it", { timeout: 240000 }, async t => {
+  const clock = { ...pullReviews.holdClock }; Object.assign(pullReviews.holdClock, { first: 8000, most: 12000, stopAfter: 3 }); t.after(() => Object.assign(pullReviews.holdClock, clock));
+  const f = setup(t, 'normal'), gh = fakeGh(f);
+  const own = runner.createConversation(f.repo, f.controller.draftConfig, 'Open the coupons pull request', { permissions: 'auto', bots: ['critic'] });
+  saveTask(f.repo, { ...readTask(f.repo, own.id), state: 'answered' });
+  pullReviews.notePulls(f.repo, own.id, [{ url: URL, owner: 'acme', repo: 'shop', number: 7 }]);
+  const REASON = 'stream disconnected before completion';
+  f.mode('normal', { intent: 'answer', commands: [] });
+  const file = path.join(f.fake.dir, 'fake.json'); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), reviewFails: REASON }));
+  const ran = () => reviewOf(f.inputs('codex'), 'critic').filter(input => input.includes('"pullRequest":')).length;
+  const held = () => readPulls(f.repo, own.id).held.critic;
+  const failures = () => readPulls(f.repo, own.id).rows.filter(row => row.failed && row.text.startsWith('@critic could not review PR #7'));
+  const leads = () => readTask(f.repo, own.id).runs.filter(run => run.role === 'lead').length;
+  // A new head, then the end of a lead turn looks at it.
+  const look = async head => { gh.set({ head: head.repeat(40) }); await f.controller.ask('Go on.', own.id).finished; await runner.pullSweepsDone(); };
+  const until = async (check, what, timeout = 60000) => { const started = Date.now(); while (!check()) { if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${what}`); await new Promise(resolve => setTimeout(resolve, 50)); } await runner.pullSweepsDone(); };
+
+  await look('a');
+  assert.equal(ran(), 1); assert.equal(held().failures, 1); assert.equal(held().reason, `${REASON}.`);
+  const first = Date.parse(held().until);
+  assert.ok(Math.abs(first - Date.parse(failures()[0].at) - 8000) < 2000, `rests ${first - Date.parse(failures()[0].at)} ms`);
+  // A new head while it rests: the look leaves the bot out.
+  await look('b');
+  assert.ok(Date.now() < first, 'the look came while it rested');
+  assert.equal(ran(), 1, 'not started again while it rests');
+  // When its rest ends it reviews that head, with no turn of the lead's behind it.
+  const turns = leads();
+  await until(() => ran() === 2, 'its review after the rest');
+  assert.equal(leads(), turns, 'started by the end of its rest');
+  assert.equal(held().failures, 2);
+  assert.ok(Date.parse(failures()[1].at) >= first, 'not before its rest ended');
+  const second = Date.parse(held().until);
+  assert.ok(Math.abs(second - Date.parse(failures()[1].at) - 12000) < 2000, `rests longer: ${second - Date.parse(failures()[1].at)} ms, at most holdClock.most`);
+  // The third failure in a row stops it: the chat says why and how to start it again, once, and the lead is told.
+  await look('c');
+  assert.equal(ran(), 2, 'not started again while it rests');
+  await until(() => held()?.stopped === true, 'it to stop');
+  assert.equal(ran(), 3); assert.ok(Date.parse(failures()[2].at) >= second);
+  const LINE = `@critic stopped reviewing this session's pull requests after 3 failed reviews in a row. The last: ${REASON}. To start it again, write to @critic here.`;
+  const said = () => conversationEntries(f.repo, readTask(f.repo, own.id)).filter(row => row.text === LINE);
+  assert.deepEqual(said().map(row => row.role), ['ELU']);
+  const toLead = () => pendingRequests(f.root).filter(row => String(row.continuationTaskId) === String(own.id) && row.goal.startsWith(REVIEWS_HEAD)).map(row => row.goal);
+  assert.ok(toLead().some(goal => goal.includes(`"stoppedReviewing":${JSON.stringify(LINE)}`)), 'the lead is told');
+  // Stopped: a new head starts nothing, now or later, and the lead's ask is answered with why.
+  await look('d');
+  await new Promise(resolve => setTimeout(resolve, 1500)); await runner.pullSweepsDone();
+  assert.equal(ran(), 3, 'stopped');
+  assert.match(pullReviews.pullStatus(readPulls(f.repo, own.id), ['critic'])[0], /@critic has not reviewed its latest head: it stopped reviewing after 3 failed reviews in a row, until the owner starts it again\./);
+  await f.controller.ask(leadAskText('critic', `review ${URL}`), own.id, { bot: 'critic' }).finished; await runner.pullSweepsDone();
+  assert.equal(ran(), 3, "the lead's ask does not start it"); assert.equal(held().stopped, true);
+  assert.ok(toLead().some(goal => goal.includes(`"couldNotReview":${JSON.stringify(LINE)}`)), 'the lead is told why');
+  assert.equal(said().length, 1, 'said once');
+  // The owner writes to it: it reviews again, and a review it finishes leaves no rest behind.
+  f.mode('normal', { intent: 'answer', commands: [] });
+  await f.controller.ask('Your account has room again.', own.id, { bot: 'critic' }).finished;
+  assert.equal(held(), undefined);
+  await look('e');
+  assert.equal(ran(), 4);
+  assert.equal(conversationEntries(f.repo, readTask(f.repo, own.id)).filter(row => row.pull === 7).at(-1).text, 'PR #7: Passed.');
+  assert.deepEqual(readPulls(f.repo, own.id).held, {});
+});
