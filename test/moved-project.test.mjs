@@ -75,6 +75,20 @@ test('a renamed project brings its editing session\'s workspace beside it, and t
   assert.ok(push.args.includes(`core.hooksPath=${path.join(repo.state, 'tasks', '1', 'hooks')}`), push.args.join(' '));
 });
 
+test('a project renamed and then renamed back has its workspace back beside it', { timeout: 120000 }, async t => {
+  const p = editing(t);
+  const moved = path.join(p.parent, 'renamed app'), workspace = path.join(p.parent, 'renamed app.elu-code', '1');
+  fs.renameSync(p.root, moved);
+  assert.equal(readTask(projectFolder(moved), '1').worktree, workspace);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(projectFolder(moved).state, 'tasks', '1', 'task.json'), 'utf8')).worktree, workspace, 'its record names where it is now');
+  fs.renameSync(moved, p.root);
+  const repo = projectFolder(p.root);
+  assert.equal(readTask(repo, '1').worktree, p.workspace);
+  assert.equal(fs.existsSync(workspace), false);
+  works(p.workspace);
+  assert.ok(git(p.root, ['worktree', 'list', '--porcelain']).split('\n').includes(`worktree ${p.workspace}`));
+});
+
 test('a project moved with its workspaces beside it has Git\'s links between them mended', { timeout: 120000 }, async t => {
   const p = editing(t);
   const into = path.join(p.parent, 'elsewhere'); fs.mkdirSync(into);
