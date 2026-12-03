@@ -1553,6 +1553,30 @@ test('a model name that cannot be saved is refused at the Model step, so a long 
   v.input.write('n'); await until(() => /You can keep up to 30 bots\. Remove one first\./.test(panels.status.getText()), 'a full store is said at once'); assert.equal(modal(v, 'New bot'), undefined);
 });
 
+// In an open session the command list's rows for an @name, and for the words after /model,
+// were marked from a new read of every session of the project on each key: four to six reads
+// a key, so typing lagged in a big project. They are marked from the session the draw read.
+test('typing an @name or the words after /model in a session reads the project no more than its draws do', { timeout: 40000 }, async t => {
+  const p = setup(t, 'answer');
+  saveBot({ name: 'sec', vendor: 'claude', instructions: 'Review the change for leaked secrets.' });
+  liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels, ask = panels.ask;
+  await openTask(v, /Trim coupon codes/);
+  // The reads the command list makes as keys come, beside the draw's own.
+  const controller = v.current.controller, own = controller.snapshot, limit = Error.stackTraceLimit; let read = 0;
+  Error.stackTraceLimit = 200;
+  controller.snapshot = function() { const stack = new Error().stack; if (stack.includes('syncPalette') && !stack.includes('drawNow')) read += 1; return own.call(this); };
+  t.after(() => { delete controller.snapshot; Error.stackTraceLimit = limit; });
+  const offered = () => panels.palette.hidden ? [] : panels.palette.items.map(item => item.getText().trim().split(/\s+/)[0]);
+  ask.focus(); ask.readInput(); await until(() => ask.__listener, 'message box');
+  v.type('@se'); await until(() => ask.getValue() === '@se' && offered().includes('@sec'), 'the bot offered');
+  v.type('\x7f\x7fm'); await until(() => ask.getValue() === '@m' && offered().includes('@model'), 'the model offered');
+  assert.equal(read, 0, 'an @name read the project again on its keys');
+  ask.setValue(''); v.type('/model o'); await until(() => ask.getValue() === '/model o' && offered().length > 0 && !offered().includes('/model'), 'the models offered');
+  assert.ok(offered().every(word => /^o/i.test(word)), offered().join());
+  assert.equal(read, 0, 'the words after /model read the project again on their keys');
+});
+
 test('@name in a session asks that bot, not the lead: @ offers the saved bots, the reply joins the chat in its own tone, and /bots add or remove changes who is in it', { timeout: 40000 }, async t => {
   const p = setup(t, 'answer'); delete process.env.ELU_NO_COLOR;
   saveBot({ name: 'sec', vendor: 'claude', color: 'violet', instructions: 'Review the change for leaked secrets.' }); saveBot({ name: 'docs', vendor: 'claude', model: 'opus', color: 'gold', instructions: 'Check that the docs match the change.' });
