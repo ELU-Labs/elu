@@ -41,7 +41,8 @@ test('a turn that runs one long silent command reads the approvals and the reque
   enqueue(f.root, 'For another session', { continuationTaskId: '999', typed: true });
   const requests = pendingRequests(f.root).length;
   const watch = counted(t, name => name === approvals || /[\\/]requests[\\/][0-9a-f]+(\.beside)?\.json$/.test(name));
-  const run = f.controller.ask('Run the long check');
+  // Approve for me: the turn's questions go through ELU's approvals (a turn of a read-only session asks none).
+  const run = f.controller.ask('Run the long check', null, { permissions: 'auto' });
   await until(() => { try { const task = readTask(f.repo, '1'); return task.state === 'running' && task.activeInbox === true; } catch { return false; } }, 'the turn to take messages');
   await new Promise(resolve => setTimeout(resolve, 500));
   const window = watch.since();
