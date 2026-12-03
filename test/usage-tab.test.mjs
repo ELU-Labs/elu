@@ -271,10 +271,10 @@ test('Claude: a limit of one model\'s own week is read from the event that names
   keepClaudeUsage('default', { observedAt: new Date(now).toISOString(), fiveHour: { usedPercent: 9, resetsAt: soon }, weekly: { usedPercent: 42, resetsAt: later } });
   assert.deepEqual([own(now).weekly.usedPercent, own(now).models], [42, fable]);
   assert.equal(own((later + 1) * 1000), null, 'every window has reset');
-  // usage.json has the two windows, numbers and times only; the model's name is with the
-  // account, in accounts.json. Both files are the owner's alone.
+  // usage.json has the two windows and the account they were read for; the model's name is
+  // with the account, in accounts.json. Both files are the owner's alone.
   const file = path.join(personalDirectory(), 'usage.json');
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).claude).sort(), ['fiveHour', 'observedAt', 'weekly']); assert.equal(usageSnapshot(now).claude.models, undefined);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).claude).sort(), ['account', 'fiveHour', 'observedAt', 'weekly']); assert.equal(usageSnapshot(now).claude.models, undefined);
   for (const name of ['usage.json', 'accounts.json']) assert.equal(fs.statSync(path.join(personalDirectory(), name)).mode & 0o777, 0o600, name);
   const [row] = readAccounts();
   assert.deepEqual([row.account, row.usage.fiveHour, row.usage.weekly, row.usage.models], ['owner@example.invalid', { usedPercent: 9, resetsAt: soon }, { usedPercent: 42, resetsAt: later }, fable]);
@@ -394,9 +394,9 @@ test('Claude: a model\'s limit is kept with the account it was read for, so the 
   keepClaudeUsage('default', reading(1, 2));
   assert.deepEqual([own().account, own().usage.fiveHour.usedPercent, own().usage.weekly.usedPercent, own().usage.models ?? []], ['other@example.invalid', 1, 2, []]);
   assert.deepEqual(lines().map(text => text.replace(/  (?:\d+[dhm] ?)+$/, '')), ['1 account · 1 free  used  left', 'Claude  ▾ other@example.invalid · Pro · active', '5h █░░░░░░░░  1%', 'wk █░░░░░░░░  2%']);
-  // usage.json, which has no account's name, has no model's limit of Claude's either.
+  // usage.json has no model's limit of Claude's: only the two windows and whose they are.
   const kept = JSON.parse(fs.readFileSync(path.join(personalDirectory(), 'usage.json'), 'utf8')).claude;
-  assert.deepEqual(Object.keys(kept).sort(), ['fiveHour', 'observedAt', 'weekly']); assert.equal(usageSnapshot().claude.models, undefined);
+  assert.deepEqual(Object.keys(kept).sort(), ['account', 'fiveHour', 'observedAt', 'weekly']); assert.equal(kept.account, 'other@example.invalid'); assert.equal(usageSnapshot().claude.models, undefined);
   // Signed in as first@ again: its Fable week, still running, is its own.
   signIn('first@example.invalid', 'Max 20x'); keepClaudeUsage('default', reading(10, 5));
   assert.deepEqual([own().account, own().usage.fiveHour.usedPercent, own().usage.models], ['first@example.invalid', 10, [fable]]);
@@ -420,16 +420,17 @@ test('Claude after an update from 0.1.35: a model\'s limit kept with an account 
   // Its tab checked after the reading: Fable's week is with the owner's account too, and shows. So does an added account's.
   left(reading(8, 41, [fable(60)]), [['owner@example.invalid', 'Max 20x', reading(8, 41, [fable(60)])], ['second@example.invalid', 'Pro', reading(12, 80, [fable(99)])]]);
   assert.deepEqual([shown('owner@example.invalid'), shown('second@example.invalid')], [[8, [fable(60)]], [12, [fable(99)]]]);
-  // Its tab did not check after the reading: Fable's week is in usage.json only, and shows on no account.
+  // Its tab did not check after the reading: usage.json names no account, so whose reading it
+  // is cannot be told, and neither Fable's week nor the two windows show on any account.
   left(reading(8, 41, [fable(99)]), [['second@example.invalid', 'Pro', reading(12, 80)]]);
-  assert.deepEqual([shown('owner@example.invalid'), shown('second@example.invalid')], [[8, []], [12, []]]);
+  assert.deepEqual([shown('owner@example.invalid'), shown('second@example.invalid')], [[null, []], [12, []]]);
   // The same two files are left when Claude Code was signed in as another account after that
-  // reading: whose limit it was cannot be told, and it must not show on that account.
+  // reading: it must not show on that account.
   account(config, 'other@example.invalid', 'Pro');
-  assert.deepEqual(shown('other@example.invalid'), [8, []]);
+  assert.deepEqual(shown('other@example.invalid'), [null, []]);
   // The next reading, with the two windows only, takes it out of usage.json; the answer that names Fable's week brings it back, with its account.
   account(config, 'owner@example.invalid', 'Max 20x'); keepClaudeUsage('default', reading(9, 42));
-  assert.deepEqual(Object.keys(claudeKept()).sort(), ['fiveHour', 'observedAt', 'weekly']); assert.deepEqual(shown('owner@example.invalid'), [9, []]);
+  assert.deepEqual(Object.keys(claudeKept()).sort(), ['account', 'fiveHour', 'observedAt', 'weekly']); assert.deepEqual(shown('owner@example.invalid'), [9, []]);
   keepClaudeUsage('default', reading(10, 43, [fable(99)]));
   assert.deepEqual(shown('owner@example.invalid'), [10, [fable(99)]]); assert.equal(claudeKept().models, undefined);
   account(config, 'other@example.invalid', 'Pro'); assert.deepEqual(shown('other@example.invalid')[1], []);
