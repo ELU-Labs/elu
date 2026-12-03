@@ -2151,7 +2151,8 @@ test('a joiner whose reply was lost joins again over the network with the same c
 // A daemon as 0.1.3 runs it, for the version check: a heartbeat with no version, and a
 // shutdown honoured only while the saved setting says enabled false, unless told to ignore it.
 const OLD_DAEMON = `const fs = require('fs'), path = require('path'), [dir, obey] = process.argv.slice(2);
-const beat = stopped => fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ running: !stopped, stopped, pid: process.pid, at: new Date().toISOString(), teams: [] }));
+// Written whole, as every daemon writes it (a rename): one read half way through a write is no daemon.
+const beat = stopped => { const file = path.join(dir, 'state.json'); fs.writeFileSync(file + '.tmp', JSON.stringify({ running: !stopped, stopped, pid: process.pid, at: new Date().toISOString(), teams: [] })); fs.renameSync(file + '.tmp', file); };
 beat(false);
 setInterval(() => {
   beat(false);
