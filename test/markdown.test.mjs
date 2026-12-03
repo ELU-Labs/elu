@@ -234,6 +234,36 @@ test('a drag across a part of a wrapped paragraph copies only that part', async 
   assert.equal(copied[1], `First line.\n\n${long}\n\nLast line.`);
 });
 
+// His own message and a ! command's output are wrapped at the chat's width too. A drag across
+// the whole of one gives it back as written: a long address or a command's one-line JSON is one
+// line again, and his ** and backticks, which his message shows without, are there.
+for (const wide of [80, 120]) test(`a drag across the whole of his message, or of a ! command, copies it as written, with no break where it wrapped (${wide} columns)`, async t => {
+  const URL = 'https://example.invalid/checkout/coupons/apply?code=SAVE20&session=abcdef0123456789abcdef0123456789&redirect=%2Fcart%2Fsummary%3Fstep%3Dpayment&utm_source=newsletter';
+  const MINE = `Coupons: open ${URL}\n\nthen run \`npm test\` and check the **total**.`;
+  const JSON_LINE = '{"coupon":{"code":"SAVE20","percent":20,"minimum":{"amount":5000,"currency":"USD"},"expires":"2027-01-31T23:59:59Z","stackable":false,"regions":["us","ca","mx"]}}';
+  const at = n => new Date(Date.now() - 3600000 + n * 60000).toISOString();
+  const { recordShell } = await import('../lib/shell.mjs');
+  const opened = await openApp(t, repo => {
+    saveTask(repo, { id: '1', kind: 'conversation', base: null, branch: null, goal: MINE, state: 'answered', worktree: repo.root, createdAt: at(0), runs: [], reviews: [], messages: [{ at: at(0), text: MINE }], sessions: {}, result: { summary: 'Done.' } });
+    recordShell(repo, '1', { at: at(1), command: 'cat coupon.json', output: JSON_LINE, code: 0 });
+  }, wide, 60), { input, copied } = opened, shown = opened.shown();
+  await selectRow(opened, /Coupons/);
+  await until(() => /cat coupon\.json/.test(shown.panels.chat.getText()) && /Done\./.test(shown.panels.chat.getText()), 'the chat');
+  shown.screen.render();
+  const { x0, x1, rows } = paneRows(shown, shown.panels.chat);
+  // From the first column of a block's first row to the last column of its last row.
+  const block = pattern => { const from = rows.findIndex(row => pattern.test(row.text)); let to = from; while (/┃/.test(rows[to + 1]?.text ?? '')) to++; return [rows[from], rows[to]]; };
+  const [mineFrom, mineTo] = block(/┃ Coupons: open/), [shellFrom, shellTo] = block(/┃ \$ cat coupon\.json/);
+  assert.ok(mineTo.y - mineFrom.y >= 3 && shellTo.y - shellFrom.y >= 2, `both wrap:\n${rows.map(row => row.text).join('\n')}`);
+  drag(input, { x: x0, y: mineFrom.y }, { x: x1, y: mineTo.y });
+  await until(() => copied.length === 1, 'the copy of his message');
+  assert.equal(copied[0], MINE);
+  drag(input, { x: x0, y: shellFrom.y }, { x: x1, y: shellTo.y });
+  await until(() => copied.length === 2, 'the copy of the command');
+  assert.equal(copied[1], `$ cat coupon.json\n${JSON_LINE}`);
+  assert.deepEqual(JSON.parse(copied[1].split('\n')[1]).coupon.regions, ['us', 'ca', 'mx']);
+});
+
 // The Task view draws a model's Markdown, and shows the owner's own words as he typed them: the
 // session's name, his first message where the session has no Task, and a goal he set.
 test('the Task view shows the owner\'s own words as he typed them and draws a model\'s Markdown', async t => {
