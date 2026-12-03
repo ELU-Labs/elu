@@ -1511,6 +1511,8 @@ test('a session on my other computer that waits for my check is checked from her
   assert.deepEqual(await check(one, { look: true }), { title: 'Uppercase coupons', waits: true, goal: TASK.goal, objectives: [{ text: TASK.objectives[0], met: true, evidence: 'src/coupon.mjs returns value.toUpperCase()' }, { text: TASK.objectives[1], met: true, evidence: 'npm test: 1 passed' }], checklist: CHECKLIST });
   assert.deepEqual(await check(two, { look: true }), { title: 'Where is the export?', waits: true, goal: 'Where is the export?', objectives: null, checklist: [{ text: 'Replied', met: true, evidence: 'Its reply is in the chat.' }] });
   assert.deepEqual(await check(three, { look: true }), { title: 'Run the tests', waits: false, goal: 'Run the tests', objectives: null, checklist: [{ text: 'Working now', met: false, evidence: 'The model is working on it.' }] });
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Keep open, new goal: the Task takes it there, and its work goes on as my message.
   assert.deepEqual(await check(one, { answer: 'goal', text: 'Trim spaces too\nnormalize trims the code' }), { answer: 'goal', shown: 'Uppercase coupons' });
   withHome(devbox.home, () => {
@@ -2226,6 +2228,8 @@ test("Kanban of a project on my other computer is read there and changed there; 
   // and the check's Done moves it (elu.remote.check). Shift+← reopens it.
   await assert.rejects(act({ act: 'forward', key: session.key }), /Its check comes first: Shift\+→ on it shows its goal and objectives, then Done\./);
   withHome(devbox.home, () => assert.deepEqual(readBoard(repo).done, []));
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: session.ref, answer: 'done' })), { answer: 'done', shown: 'Fix the login redirect' });
   withHome(devbox.home, () => assert.deepEqual(readBoard(repo).done, ['1']));
   assert.deepEqual((await titles()).done, ['Fix the login redirect']);
@@ -2276,6 +2280,8 @@ test("a session moved to Done from my other computer waits for my check, exactly
   // The check from here is the check there.
   const view = withHome(devbox.home, () => checkView(repo, readTask(repo, '1')));
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: there.ref })), { title: view.title, ended: view.ended, first: view.first, checklist: view.checklist });
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Its Done, from here, does what the check's Done there does.
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: there.ref, answer: 'done' })), { answer: 'done', shown: 'Fix the login redirect' });
   withHome(devbox.home, () => answerCheck(repo, project.root, readTask(repo, '2'), 'done', ''));
@@ -2501,6 +2507,8 @@ test('a new goal of any length goes with my check to a session on my other compu
   const message = `Look again at the export. ${'Every word of this message matters to the export. '.repeat(120)}THE END`;
   assert.ok(message.length > 6000);
   const sentGoal = () => withHome(devbox.home, () => pendingRequests(project.root).filter(row => row.continuationTaskId === '2').at(-1)?.goal);
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   assert.deepEqual(await check(listed('Where is the export?'), { answer: 'goal', text: message }), { answer: 'goal', shown: 'Where is the export?' });
   assert.ok(sentGoal() === message, 'every character of it');
   assert.equal(toViewer.sent.filter(([method]) => method === 'elu.remote.check').at(-1)[1].text, message, 'in its request');
@@ -2539,6 +2547,8 @@ test('a new goal of any length with any number of objectives is taken by the Tas
   const goal = `Codes compare equal ${'whatever their case and wherever they are typed '.repeat(125)}THE END`;
   const objectives = Array.from({ length: 12 }, (_, n) => `Objective ${n + 1} holds: ${'the code compares in upper case and '.repeat(10)}done.`);
   assert.ok(goal.length > 6000 && objectives.every(text => text.length > 300));
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Taken whole there: the goal on its first line, an objective a line.
   assert.deepEqual(await check({ answer: 'goal', text: [goal, ...objectives].join('\n') }), { answer: 'goal', shown: 'Uppercase coupons' });
   const there = withHome(devbox.home, () => currentTask(repo, '1'));
