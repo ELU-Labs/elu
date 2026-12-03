@@ -49,6 +49,7 @@ import { savePeerPolicy } from '../lib/peer/settings.mjs';
 import { approveTask, currentTask, planFile, proposeTask, reportProgress } from '../lib/plan.mjs';
 import { slotsWith } from '../lib/peer/project-share.mjs';
 import { setBoardOff } from '../lib/peer/shares.mjs';
+import { helperBlockText } from '../lib/remote-helper.mjs';
 
 // A connection as the daemon hands it to a method: admitted, on a build that has remote
 // sessions and shared projects unless said otherwise, recording what is sent to it.
@@ -1309,16 +1310,57 @@ test('a message my other computer sent after a /model message there is said to s
   const send = text => withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteSend', id: item.id, to: devbox.identity.key, ref: item.ref, text }));
   const queue = () => withHome(devbox.home, () => pendingRequests(project.root));
   look(); await withHome(laptop.home, () => viewTick(viewCtx));
-  await send('Check the test file too');
+  // The first is at the front, so the running turn reads it: its send says so, as before.
+  const first = await send('Check the test file too');
+  assert.deepEqual([first.working, first.takes, first.ends], [true, 'turn', undefined]);
   const model = queue().find(row => row.goal === 'Check the test file too');
   withHome(devbox.home, () => updateRequest(project.root, model.id, { model: { vendor: 'claude', model: 'sonnet' } }));
-  await pause(5); await send('And the README');
+  // The one sent after the /model message waits behind it: its send says it starts when the turn
+  // ends (ends), and takes stays what an older ELU here reads, so it says what it said before.
+  await pause(5); const second = await send('And the README');
+  assert.deepEqual([second.working, second.takes, second.ends], [true, 'turn', true]);
   look();
   assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['Check the test file too', 'end'], ['And the README', 'end']]);
   // With the /model message gone, it is at the front, and the running turn reads it at its next step.
   withHome(devbox.home, () => updateRequest(project.root, model.id, { state: 'running', taskId: '1' }));
   look();
   assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['And the README', 'step']]);
+});
+
+// The model on my other computer asked a question with numbered choices, and he answered it with
+// the number of one. The question and its choices stay in the chat here under the reply that
+// asked them, as they do there, so his "2" still says what it chose. While it still asks, the
+// question shows once, below the reply, as before; the agent here that helps it reads them too.
+test("a question the model asked on my other computer, and its choices, stay under its reply here once he answered", async t => {
+  const { laptop, devbox, project, toHost, hostCtx, viewCtx, viewer } = pair(t), sent = new Date(Date.now() - 120000).toISOString(), at = new Date(Date.now() - 60000).toISOString();
+  const glue = remoteGlue({ facade: { mineRows: () => [], remoteSessions: () => [] }, peerRead: () => null, peerCommand: async () => ({}), chatMessage: ({ title, text }) => `${title}\n${text}`, ink: text => text, colour: false });
+  const asked = { outcome: 'needs_input', summary: 'Updated coupon normalization.', question: 'Which format?', choices: ['Uppercase', 'Lowercase'] };
+  withHome(devbox.home, () => {
+    const repo = chat(project.root, 1, { goal: 'Normalize coupons', state: 'needs_input', messages: [{ at: sent, text: 'Normalize coupons' }], result: asked }), log = path.join(taskDir(repo, '1'), 'lead-1.jsonl');
+    fs.writeFileSync(log, `${JSON.stringify({ type: 'result', structured_output: asked })}\n`);
+    saveTask(repo, { ...readTask(repo, '1'), runs: [{ role: 'lead', vendor: 'claude', session: 'launch-1', at, logFile: log }] });
+    relist();
+  });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions.find(row => row.title === 'Normalize coupons');
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  let ticks = 0;
+  const push = () => { withHome(devbox.home, () => hostTick(hostCtx, Date.now() + ++ticks)); withHome(laptop.home, () => viewer['elu.remote.events'](toHost.sent.filter(([method]) => method === 'elu.remote.events').at(-1)[1], connection(devbox.identity.key))); };
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id)), shown = () => glue.view(remoteRow(seen(), 'devbox'), 200).replace(/\{\/?bold\}/g, '');
+  push();
+  assert.match(shown(), /Updated coupon normalization\.\n\nWaiting for you\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase/, `the question under the reply:\n${shown()}`);
+  assert.equal(shown().split('Which format?').length, 2, 'once while it asks');
+  // He answers 2, and the next turn there replies.
+  withHome(devbox.home, () => {
+    const repo = repository(project.root), task = readTask(repo, '1'), now = new Date().toISOString(), log = path.join(taskDir(repo, '1'), 'lead-2.jsonl'), done = { outcome: 'done', summary: 'Coupons are lower case now.' };
+    fs.writeFileSync(log, `${JSON.stringify({ type: 'result', structured_output: done })}\n`);
+    saveTask(repo, { ...task, state: 'answered', result: done, messages: [...task.messages, { at: now, text: '2' }], runs: [...task.runs, { role: 'lead', vendor: 'claude', session: 'launch-1', at: now, logFile: log }] });
+  });
+  push();
+  assert.match(shown(), /Updated coupon normalization\.\n\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase\n\n[^\n]*\n2\n\n[^]*Coupons are lower case now\./, `the question kept above his answer:\n${shown()}`);
+  assert.doesNotMatch(shown(), /Waiting for you/);
+  assert.equal(shown().split('Which format?').length, 2, 'once');
+  assert.match(helperBlockText({ name: 'devbox' }, seen()), /Updated coupon normalization\.\n\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase/);
 });
 
 test("a teammate's session there is watched and answered from here by its place, with no watch first", async t => {
@@ -1625,6 +1667,9 @@ test('a session on my other computer that waits for my check is checked from her
     updateRequest(project.root, sent.id, { state: 'done', taskId: '1' });
     assert.equal(sessionPlace(readBoard(repo), readTask(repo, '1')), 'needs');
   });
+  // Its Task there shows the goal it has now, then the earlier goal as it was until I set the new one (goals).
+  const replaced = withHome(devbox.home, () => currentTask(repo, '1').goals[0].at);
+  assert.deepEqual((await check(one, { look: true })).goals, [{ goal: TASK.goal, objectives: [{ text: TASK.objectives[0], met: true, evidence: 'src/coupon.mjs returns value.toUpperCase()' }, { text: TASK.objectives[1], met: true, evidence: 'npm test: 1 passed' }], until: replaced }]);
   // At work there with its Task, it takes a new goal too, its turn not stopped: the answer says
   // so, with when its turn is told (takes), for the status line here.
   const before = withHome(devbox.home, () => { const was = readTask(repo, '1'); saveTask(repo, { ...was, state: 'running', activeRole: 'lead', activeInbox: true }); return was; });
