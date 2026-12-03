@@ -1,7 +1,8 @@
 // One of ELU's three long-lived processes, run on a project test/synthetic-session.mjs made,
 // for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab), the conductor with that
 // session's turn running, or the peer daemon with that session followed from another of the
-// owner's computers. It settles for warmMs, then sits idle for idleMs with nothing changing
+// owner's computers and a teammate's computer that reads its cards and Tasks connected. It
+// settles for warmMs, then sits idle for idleMs with nothing changing
 // on disk, and prints one line: SPEED {"reads": bytes read per second while idle, "ticks": how
 // long each of its ticks took, in ms, ...}.
 //
@@ -128,13 +129,26 @@ if (mode === 'peer') {
   daemon.ctx = { me: daemon.me, event: text => daemon.event(text), kick: () => {}, dial: () => {}, session: () => null, push: () => {}, name: key => daemon.name(key), box: () => null, log: text => daemon.log(text), soon: () => {}, boxName: () => daemon.mine?.box ?? null, repos: () => daemon.repos ?? null };
   daemon.node = { dial() {}, leave() {}, refresh: async () => {}, saveRouting() {}, destroy: async () => {}, connections: new Map(), counters: { direct: 0, relayed: 0, failed: 0 } };
   daemon.methods = {}; daemon.startedAt = now; daemon.lastTick = Date.now();
+  // A teammate's computer, connected, that reads this computer's cards and Tasks: they are
+  // worked out from every session every 5 s for it (tellCards, tellPlans), as for a real one.
+  const teammate = crypto.randomBytes(32).toString('hex');
+  daemon.sessions.set(teammate, { key: teammate, admitted: true, remoteHello: { cards: 1, plans: true }, notify() {}, request: async () => null, close() {} });
   const ticks = [], tick = daemon.tick.bind(daemon);
   daemon.tick = () => { const started = performance.now(); try { return tick(); } finally { ticks.push(performance.now() - started); } };
   daemon.timer = setInterval(() => daemon.tick(), daemon.tickMs); daemon.tick();
   await sleep(warmMs);
   const result = await idle(idleMs, ticks);
-  say({ mode, ...result, tick: median(result.idleTicks) });
-  clearInterval(daemon.timer); daemon.closed = true; try { daemon.release(); } catch { /* Gone with the folder. */ }
+  // Then ticks that each do every look a tick does now and then (the cards and Tasks every 5 s,
+  // the status every 10 s, the repositories every 30 s): the most a tick costs.
+  clearInterval(daemon.timer);
+  const full = [];
+  for (let n = 0; n < 16; n++) {
+    Object.assign(daemon, { cardsAt: 0, plansAt: 0, statusAt: 0, reposAt: 0 });
+    const started = performance.now(); tick(); full.push(performance.now() - started);
+    await sleep(50);
+  }
+  say({ mode, ...result, tick: median(result.idleTicks), fullTick: median(full.slice(1)), fullTicks: full });
+  daemon.closed = true; try { daemon.release(); } catch { /* Gone with the folder. */ }
   process.exit(0);
 }
 console.error(`Unknown mode ${mode}`); process.exit(2);

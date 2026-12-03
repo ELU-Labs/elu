@@ -18,7 +18,7 @@ import { viewTask } from '../lib/projects.mjs';
 // and five times its history (5x), and hold what must not grow with history:
 // - a warm read of the session (nothing changed since the last) takes under 5 ms;
 // - saving one new message writes under 64 KB;
-// - a tick of the conductor and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
+// - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
 // The bars this release does not meet yet, and where the time goes. Each of these tests still
@@ -26,7 +26,7 @@ const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 *
 // failure, until the code named here is fixed. Then its line goes.
 const NOT_YET = {
   warmRead: 'each readTask walks every item it keeps: it hands the caller a copy of every message and run (lib/session-store.mjs handOut, copy), and checks the log path of every run (lib/state.mjs logsHere); about 13 ms at 1x and 70 ms at 5x',
-  agents: 'each draw of the Agents tab checks the file of every job the session ever ran (lib/jobs.mjs listJobsKept) and sorts every run of the model (lib/projects.mjs reportedModels); about 1.5 times at 5x what it costs at 1x',
+  agents: 'each draw of the Agents tab checks the file of every job the session ever ran (lib/jobs.mjs listJobsKept); about 1.5 times at 5x what it costs at 1x',
 };
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
@@ -158,6 +158,12 @@ test('a tick of the conductor costs no more at five times the history than 1.5 t
   const runs = await runProcesses();
   for (const scale of [1, 5]) t.diagnostic(`${scale}x: conductor median tick ${ms(runs[scale].conductor.tick)}, a tick with every look ${ms(runs[scale].conductor.fullTick)}`);
   assert.deepEqual([grows('a conductor tick with every look', runs[1].conductor.fullTick, runs[5].conductor.fullTick)].filter(Boolean), []);
+});
+
+test('a tick of the peer daemon costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
+  const runs = await runProcesses();
+  for (const scale of [1, 5]) t.diagnostic(`${scale}x: peer daemon median tick ${ms(runs[scale].peer.tick)}, a tick with every look ${ms(runs[scale].peer.fullTick)}`);
+  assert.deepEqual([grows('a peer daemon tick with every look', runs[1].peer.fullTick, runs[5].peer.fullTick)].filter(Boolean), []);
 });
 
 test('a draw of the window open on the session\'s chat costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
