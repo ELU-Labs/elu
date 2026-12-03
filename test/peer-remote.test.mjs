@@ -1289,6 +1289,37 @@ test("a yes typed on my other computer answers the session that waits here, and 
   assert.deepEqual(seen().waiting, []);
 });
 
+// A message sent after a /model with words waits behind it for the turn to end (typedFront): my
+// other computer is told it starts when the running turn ends, not that the turn reads it.
+test('a message my other computer sent after a /model message there is said to start when the running turn ends', async t => {
+  const { laptop, devbox, project, toHost, hostCtx, viewCtx, viewer } = pair(t), at = new Date().toISOString();
+  withHome(devbox.home, () => { chat(project.root, 1, { goal: 'Invoice totals fix', state: 'running', activeInbox: true, messages: [{ at, text: 'Fix the totals' }] }); relist(); });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions[0];
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id));
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events');
+  let delivered = 0, clock = Date.now();
+  const look = () => {
+    withHome(devbox.home, () => hostTick(hostCtx, clock += 1000));
+    for (const [, params] of events().slice(delivered)) withHome(laptop.home, () => viewer['elu.remote.events'](params, connection(devbox.identity.key)));
+    delivered = events().length;
+  };
+  const send = text => withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteSend', id: item.id, to: devbox.identity.key, ref: item.ref, text }));
+  const queue = () => withHome(devbox.home, () => pendingRequests(project.root));
+  look(); await withHome(laptop.home, () => viewTick(viewCtx));
+  await send('Check the test file too');
+  const model = queue().find(row => row.goal === 'Check the test file too');
+  withHome(devbox.home, () => updateRequest(project.root, model.id, { model: { vendor: 'claude', model: 'sonnet' } }));
+  await pause(5); await send('And the README');
+  look();
+  assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['Check the test file too', 'end'], ['And the README', 'end']]);
+  // With the /model message gone, it is at the front, and the running turn reads it at its next step.
+  withHome(devbox.home, () => updateRequest(project.root, model.id, { state: 'running', taskId: '1' }));
+  look();
+  assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['And the README', 'step']]);
+});
+
 test("a teammate's session there is watched and answered from here by its place, with no watch first", async t => {
   const { laptop, devbox, project, hostCtx, viewCtx } = pair(t);
   withHome(devbox.home, () => { chat(project.root, 2, { goal: 'Fix the login redirect', state: 'running', origin: { kind: 'handoff', peer: 'e'.repeat(64), name: 'kim', threadId: null } }); requestApproval({ id: 'approval-4', root: project.root, taskId: '2', role: 'lead', vendor: 'claude', tool: 'Bash', input: { command: 'git status' } }); relist(); });
