@@ -137,6 +137,8 @@ test('the Claude and Codex accounts come from the vendor files, without their to
 test('a check asks Codex, records both accounts with the usage last seen, never sends the Claude sign-in, and skips a fresh cache unless forced', async t => {
   const folder = temp(t), fake = fakeClis(folder); environment(t, fake.env);
   const { env } = home(t), requests = [];
+  // The sessions on Claude Code run on the same sign-in the check reads.
+  environment(t, { CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR });
   t.mock.method(globalThis, 'fetch', async url => { requests.push(String(url)); throw new Error('No network in tests.'); });
   const appServers = () => fs.readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse).filter(call => call.args[0] === 'app-server').length;
   // Before any session on Claude Code there is no Claude usage, and the account is still recorded.
@@ -186,7 +188,7 @@ test('the Usage tab names the active account per vendor, lists the others, and h
   const { env } = home(t), now = Date.now(), resetsAt = future(), observedAt = new Date(now).toISOString();
   fs.mkdirSync(personalDirectory(), { recursive: true });
   const usageFile = path.join(personalDirectory(), 'usage.json'), codexSeen = { observedAt, fiveHour: { usedPercent: 34, resetsAt }, weekly: { usedPercent: 10, resetsAt } };
-  fs.writeFileSync(usageFile, JSON.stringify({ version: 1, claude: { observedAt, fiveHour: null, weekly: { usedPercent: 12, resetsAt } }, codex: codexSeen }));
+  fs.writeFileSync(usageFile, JSON.stringify({ version: 1, claude: { observedAt, fiveHour: null, weekly: { usedPercent: 12, resetsAt }, account: 'owner@example.invalid' }, codex: codexSeen }));
   recordAccount('claude', 'old@example.invalid', 'Pro', { weekly: { usedPercent: 100, resetsAt }, fiveHour: null }, now - 86400000);
   recordAccount('claude', 'owner@example.invalid', 'Max 20x', null, now);
   const vendors = [{ vendor: 'claude', available: true, signedIn: true }, { vendor: 'codex', available: true, signedIn: true }, { vendor: 'agy', available: true, signedIn: false }, { vendor: 'grok', available: false, signedIn: false }];
