@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { project, fakeClis } from './helpers.mjs';
 import { ProjectController, registerProject, sessionModel } from '../lib/projects.mjs';
 import { projectFolder } from '../lib/workspace.mjs';
 import { readTask } from '../lib/state.mjs';
 import { setSessionModel } from '../lib/models.mjs';
-import { autoSettings, setSessionAuto } from '../lib/auto-model.mjs';
+import { autoSettings, quickVendor, setSessionAuto } from '../lib/auto-model.mjs';
 import { quickClock, runAutoAnswer } from '../lib/runner.mjs';
 import { quickInstructions } from '../lib/message-aside.mjs';
 import { proposeTask, approveTask, rejectTask, reportProgress } from '../lib/plan.mjs';
@@ -213,4 +214,55 @@ test('a quick answer that outlasts its clock is cut, handed up, and its vendor p
   assert.equal(out.handUp, 'slow');
   assert.ok(autoSettings().hold?.claude > Date.now(), 'passed over for now');
   assert.equal(f.task().state, before, 'the session is as it was');
+});
+
+// A quick question whose vendor's sign-in lapsed: Claude Code and Codex say so only in their
+// logs, which their adapters do not classify, so the log is read as the stop line reads it.
+// The vendor is held until its sign-in changes, not passed over for 15 minutes and asked again.
+const MINUTE = 60000, CODEX_MODELS = ['gpt-5.5-astra', 'gpt-5.5-sol', 'gpt-5.5-luna'];
+const claudeAccount = f => { fs.mkdirSync(path.join(f.parent, 'claude'), { recursive: true }); fs.writeFileSync(path.join(f.parent, 'claude', '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'owner@example.invalid', organizationName: 'Example', planDisplayName: 'Max' } })); };
+test('a quick answer refused for an expired Claude Code sign-in holds Claude Code until the sign-in changes', { timeout: 90000 }, async t => {
+  const f = setup(t); claudeAccount(f);
+  await f.send('Explain the coupon module', null, { auto: true });
+  // Anthropic refuses the expired OAuth token as its API does (401 authentication_error).
+  const server = http.createServer((req, res) => { req.resume(); res.writeHead(401, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'OAuth token has expired. Please obtain a new token or refresh your existing token.' } })); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
+  f.script({ api: { direct: `http://127.0.0.1:${server.address().port}`, requests: 1 } });
+  const out = await runAutoAnswer(f.repo, f.task(), { text: 'where is the build script?', route: HAIKU, top: 'Fable 5.2' });
+  assert.equal(out.handUp, 'failed');
+  const settings = autoSettings(), later = Date.now() + 16 * MINUTE;
+  assert.ok(settings.hold.claude > Date.now() + 60 * MINUTE, 'held past the 15 minutes of a plain failure');
+  assert.equal(typeof settings.holdSignIn?.claude, 'string', 'until this sign-in changes');
+  assert.equal(quickVendor({ home: 'claude', now: later }), null, 'not asked again after 15 minutes');
+  // A new sign-in: Claude Code takes quick questions again.
+  fs.writeFileSync(path.join(f.parent, 'claude', '.credentials.json'), '{}\n');
+  assert.equal(quickVendor({ home: 'claude', now: later }), 'claude');
+});
+test('a quick answer refused for a lapsed Codex sign-in holds Codex until the sign-in changes', { timeout: 90000 }, async t => {
+  const f = setup(t); claudeAccount(f);
+  const payload = Buffer.from(JSON.stringify({ email: 'owner@example.invalid', 'https://api.openai.com/auth': { chatgpt_plan_type: 'pro' } })).toString('base64url');
+  fs.mkdirSync(path.join(f.parent, 'codex-home'), { recursive: true });
+  fs.writeFileSync(path.join(f.parent, 'codex-home', 'auth.json'), JSON.stringify({ tokens: { id_token: `e30.${payload}.sig` } }));
+  await f.send('Explain the coupon module', null, { auto: true });
+  // codex-cli's words for a refresh token that expired, while `login status` still says signed in.
+  f.script({ accounts: { lapsed: true } });
+  const out = await runAutoAnswer(f.repo, f.task(), { text: 'where is the build script?', route: { vendor: 'codex', model: null, name: 'Codex' }, top: 'Fable 5.2' });
+  assert.equal(out.handUp, 'failed');
+  const settings = autoSettings();
+  assert.ok(settings.hold.codex > Date.now() + 60 * MINUTE);
+  assert.equal(typeof settings.holdSignIn?.codex, 'string');
+  assert.equal(quickVendor({ home: 'codex', now: Date.now() + 16 * MINUTE, codexModels: CODEX_MODELS }), null);
+});
+test('a quick answer whose vendor says it is signed out before it runs holds that vendor until the sign-in changes', { timeout: 90000 }, async t => {
+  const f = setup(t); claudeAccount(f);
+  await f.send('Explain the coupon module', null, { auto: true });
+  // `claude auth status` says signed out, while .claude.json still names the account.
+  f.script({ mode: 'signed-out' });
+  const out = await runAutoAnswer(f.repo, f.task(), { text: 'where is the build script?', route: HAIKU, top: 'Fable 5.2' });
+  assert.equal(out.handUp, 'failed');
+  assert.equal(f.turns('claude').filter(row => row.args.includes('claude-haiku-5-5')).length, 0, 'no turn ran');
+  const settings = autoSettings();
+  assert.ok(settings.hold.claude > Date.now() + 60 * MINUTE);
+  assert.equal(typeof settings.holdSignIn?.claude, 'string');
+  assert.equal(quickVendor({ home: 'claude', now: Date.now() + 16 * MINUTE }), null);
 });
