@@ -1,12 +1,13 @@
 // One of ELU's three long-lived processes, run on a project test/synthetic-session.mjs made,
-// for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab), the conductor with that
+// for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab,
+// or in page mode PgUp pressed many times at once in its chat), the conductor with that
 // session's turn running, or the peer daemon with that session followed from another of the
 // owner's computers and a teammate's computer that reads its cards and Tasks connected. It
 // settles for warmMs, then sits idle for idleMs with nothing changing
 // on disk, and prints one line: SPEED {"reads": bytes read per second while idle, "ticks": how
 // long each of its ticks took, in ms, ...}.
 //
-//   node test/speed-child.mjs window|conductor|peer <project root> <session id> <warmMs> <idleMs>
+//   node test/speed-child.mjs window|page|conductor|peer <project root> <session id> <warmMs> <idleMs>
 //
 // The environment names the state (XDG_CONFIG_HOME, XDG_DATA_HOME, HOME).
 import fs from 'node:fs';
@@ -49,19 +50,21 @@ async function idle(idleMs, ticks) {
 const say = value => { process.stdout.write(`SPEED ${JSON.stringify(value)}\n`); };
 
 const [mode, root, id, warmText, idleText] = process.argv.slice(2), warmMs = Number(warmText), idleMs = Number(idleText);
+// The PgUp presses of each burst in page mode: enough to page past the entries drawn twice over.
+const PRESSES = 100;
 const { repository } = await import('../lib/git.mjs');
 const repo = repository(root);
 
-if (mode === 'window') {
+if (mode === 'window' || mode === 'page') {
   const ticks = timeTicks([350, 1050]);
   const { launchTerminal } = await import('../lib/terminal.mjs');
   const input = new PassThrough(), output = new PassThrough();
   input.isTTY = output.isTTY = true; input.setRawMode = () => {}; output.columns = 170; output.rows = 50; output.resume();
-  let rendered = null;
+  let rendered = null, draws = 0;
   const home = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'speed-home-'));
   for (const name of ['claude', 'codex']) fs.mkdirSync(path.join(home, name));
   const usage = { home, env: { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex') }, vendors: () => [{ vendor: 'claude', available: true, signedIn: true }] };
-  const finished = launchTerminal({ repo, input, output, usage, refreshMs: 350, startConductor: () => false, pictures: false, updateCheck: () => null, loginItem: { install: () => null, uninstall: () => null }, onRender: value => { rendered = value; } });
+  const finished = launchTerminal({ repo, input, output, usage, refreshMs: mode === 'page' ? 3600000 : 350, startConductor: () => false, pictures: false, updateCheck: () => null, loginItem: { install: () => null, uninstall: () => null }, onRender: value => { rendered = value; draws++; } });
   finished.catch(error => { console.error(error); process.exit(1); });
   await until(() => rendered, 'the first draw');
   // The long session, opened from Sessions.
@@ -73,6 +76,23 @@ if (mode === 'window') {
   input.write('\r');
   await until(() => rendered.session === id, 'its chat');
   await sleep(warmMs);
+  // PgUp presses that arrive together, three times over, with no tick drawing between (refreshMs
+  // of an hour): for each, the draws they took, how long the window was busy until it was quiet
+  // again, and how many entries the chat drew before its line that counts the earlier ones.
+  if (mode === 'page') {
+    const earlier = () => Number(/(\d+) earlier messages?\. Page up/.exec(rendered.panels.chat.getText())?.[1] ?? 0);
+    const bursts = [];
+    for (let n = 0; n < 3; n++) {
+      const before = { draws, earlier: earlier() }, started = performance.now();
+      input.write('\x1b[5~'.repeat(PRESSES));
+      let last = performance.now(), busy = last - started, lastBusy = last;
+      while (performance.now() - lastBusy < 600) { await sleep(1); const now = performance.now(), gap = now - last; last = now; if (gap > 5) { busy += gap; lastBusy = now; } }
+      bursts.push({ draws: draws - before.draws, busy, loaded: before.earlier - earlier() });
+      await sleep(200);
+    }
+    say({ mode, bursts, busy: median(bursts.map(row => row.busy)), draws: Math.max(...bursts.map(row => row.draws)), loaded: bursts.reduce((sum, row) => sum + row.loaded, 0) });
+    process.exit(0);
+  }
   // Its chat, then its Agents tab (Ctrl+A), each for half the idle time.
   const chat = await idle(idleMs / 2, ticks), shown = rendered.panels.chat.getText().length;
   input.write('\x01'); await until(() => rendered.sessionView === 'agents', 'its Agents tab');

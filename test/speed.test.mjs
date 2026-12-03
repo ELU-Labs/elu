@@ -21,7 +21,8 @@ import { viewTask } from '../lib/projects.mjs';
 //   what it writes at 1x: nothing that grows with history is written again (the record held the
 //   reviews of 30 pull requests and the owner's decisions, which a save wrote whole until 0.1.67);
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
-// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
+// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s;
+// - a hundred PgUp presses that arrive at once take a few draws, and cost no more at 5x than 1.5 times what they cost at 1x.
 const WARM_READ_MS = 5, SAVE_BYTES = 4 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
@@ -183,4 +184,21 @@ test('the window, the conductor and the peer daemon, idle with nothing changing,
     for (const [name, reads] of [['window in the chat', window.reads], ['window in Agents', window.agents.reads], ['conductor', conductor.reads], ['peer daemon', peer.reads]]) if (!(reads < IDLE_READS)) failures.push(`${scale}x: the ${name}, idle, read ${kb(reads)}`);
   }
   assert.deepEqual(failures, []);
+});
+
+// A hundred PgUp presses that arrived at once on the long session at 5x were drawn one by one,
+// each a whole draw: the screen held still for seconds, then caught up a page at a time. They
+// are drawn together now, with one more draw each time the chat reaches the line that counts its
+// earlier entries and draws the next ones above: so the presses cost no more at five times the
+// history than 1.5 times what they cost, and take a few draws, not one for each press.
+const BURST_DRAWS = 8;
+test('PgUp pressed a hundred times at once on the long session takes a few draws, and costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
+  const [one, five] = await Promise.all([1, 5].map(scale => child(world(scale), 'page', { warmMs: 3000, idleMs: 0 })));
+  for (const [scale, run] of [[1, one], [5, five]]) t.diagnostic(`${scale}x: three bursts of a hundred PgUp presses: ${run.bursts.map(row => `${row.draws} draws, busy ${ms(row.busy)}, ${row.loaded} more entries drawn`).join('; ')}`);
+  const failures = [];
+  for (const [scale, run] of [[1, one], [5, five]]) {
+    if (!(run.draws <= BURST_DRAWS)) failures.push(`${scale}x: a burst took ${run.draws} draws`);
+    if (!(run.loaded > 0)) failures.push(`${scale}x: the presses past the entries drawn drew no earlier ones`);
+  }
+  assert.deepEqual([...failures, grows('a burst of a hundred PgUp presses', one.busy, five.busy)].filter(Boolean), []);
 });
