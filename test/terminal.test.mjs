@@ -4635,6 +4635,30 @@ test("r in a schedule's run's Schedule tab runs the next one, which the list and
   assert.equal(readTask(repo, '2').scheduleId, schedule.id);
 });
 
+// A one-time schedule that has run has no next run to resume: its Schedule tab offered p resume,
+// and p only said it could not. The key bar offers no p, Enter on its Runs row picks a new time
+// (which runs it again), and p says that too.
+test("a one-time schedule that has run offers no resume: Enter on its Runs row picks a new time, and p says how", async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const before = new Date(Date.now() - 3600000), schedule = saveSchedule({ root: p.root, goal: 'Check one', when: parseWhen('in 1m', before) }, before);
+  // It ran: its timer turned it off (runDue in lib/schedules.mjs).
+  const file = path.join(personalDirectory(), 'schedules.json'), kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(kept.schedules.find(row => row.id === schedule.id), { enabled: false, nextRunAt: null, runs: 1, lastRunAt: new Date(before.getTime() + 60000).toISOString() });
+  fs.writeFileSync(file, JSON.stringify(kept));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check one', state: 'answered' });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels;
+  const tab = () => panels.scheduleList.items.map(item => item.getText().trimEnd().replace(/ {2,}/g, '  '));
+  await selectRow(v, /✓ ◷ Check one/);
+  v.input.write('t'); await until(() => v.current.sessionView === 'schedule' && v.current.screen.focused === panels.scheduleList, 't, its Schedule tab');
+  assert.deepEqual([tab()[1], tab()[3]], ['Next run  none, it has run', 'Runs  no more']);
+  await until(() => /enter change when {2}r run now {2}x delete/.test(panels.keys.getText()), 'its keys, with no p');
+  v.input.write('p'); await until(() => /That one-time run has passed\. Change When to run it again, or delete it\./.test(panels.status.getText().replace(/\s+/g, ' ')), 'p says how to run it again');
+  assert.equal(listSchedules().find(row => row.id === schedule.id).enabled, false);
+  panels.scheduleList.select(3); await until(() => /^enter change when {2}r run now {2}x delete/.test(panels.keys.getText().trim()), 'Enter on Runs picks a new time');
+  v.input.write('\r'); await until(() => modal(v, 'When'), 'the times');
+});
+
 // The owner on 2026-11-15: a session whose Task had no artifact had no Artifacts tab, so nothing
 // said where they go or how to add one. Every session with a Task has it; empty, it says how.
 test('a session whose Task has no artifact yet has an Artifacts tab that says how to add one, at 80 and at 160 columns', { timeout: 40000 }, async t => {
