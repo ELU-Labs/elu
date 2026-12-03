@@ -31,6 +31,24 @@ test('logs read in turn beyond what is kept are not read again while they stay t
   assert.deepEqual(plain(runSteps(files[1])), [['text', 'Run x.']]);
   assert.deepEqual(opened, ['bot-0.log', 'bot-1.log']);
 });
+// A job started again under its name makes its log again, and the file system often gives the
+// new log the old one's inode: the Agents tab read it on from the old one's end, and showed the
+// old one's steps, or none.
+test('a log made again under its name with the old one\'s inode is read from its start, as long as the old one or longer', t => {
+  const dir = temp(t), file = path.join(dir, 'output.log'), ino = () => fs.statSync(file).ino;
+  const said = text => `${JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text } })}\n`;
+  fs.writeFileSync(file, said('Part 2900 passes.')); const first = ino();
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Part 2900 passes.']]);
+  // Written over where it is, so the inode is the old one's for certain.
+  fs.writeFileSync(file, said('Checking the whole part again.')); assert.equal(ino(), first);
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part again.']]);
+  // As long as the one before to the byte: only its time says it was written.
+  fs.writeFileSync(file, said('Checking the whole part twice.')); fs.utimesSync(file, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part twice.']]);
+  // The same log grown is still read on from where the last read stopped.
+  fs.appendFileSync(file, said('Done.').replace('"i1"', '"i2"'));
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part twice.'], ['text', 'Done.']]);
+});
 test('Claude Code: thoughts, each tool call and how it ended, the text on the way and the plan; never the reply', t => {
   const dir = temp(t), cwd = path.join(dir, 'repo'), file = path.join(dir, 'lead.log');
   const say = (content, parent = null) => ({ type: 'assistant', message: { id: 'm', role: 'assistant', content: [content] }, parent_tool_use_id: parent, session_id: 's' });

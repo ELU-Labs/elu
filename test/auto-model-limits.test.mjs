@@ -418,15 +418,16 @@ test('a quick answer ELU ended under: his question stays, a line under it says i
   assert.deepEqual([three.state, three.messages.length], ['stopped', 4]); assert.match(three.error.message, /Retry to continue/);
 });
 
-test('think after a quick answer that fails before it asks the question again is blocked, to send again; one that failed after it is shown in the session', { timeout: 60000 }, async t => {
+test('think after a quick answer that finds its session held before it asks the question again waits as busy and goes again; one that failed after it is shown in the session', { timeout: 60000 }, async t => {
   const s = await autoSession(t), conductor = new Conductor({ tickMs: 3600000 }), stamp = () => new Date().toISOString();
   const quick = readTask(s.repo, s.id);
   quick.messages.push({ at: stamp(), text: 'where is the build script?', quick: 'q1' }, { at: stamp(), text: 'In package.json.', from: 'Grok Build · quick answer', update: true, quick: 'q1' });
   saveTask(s.repo, quick);
-  // Something holds the session as the turn starts (his /model, say): it fails before it writes anything.
+  // Something holds the session as the turn starts (his /model, say): it fails before it writes
+  // anything, and waits to go again as busy (lib/conductor.mjs finish).
   const first = enqueue(s.root, 'think', { continuationTaskId: s.id, priority: 0, typed: true }), release = lock(s.repo, `task-${s.id}`);
   try { await turn(conductor, s.repo, request(s.root, first.id)); } finally { release(); }
-  assert.equal(request(s.root, first.id).state, 'blocked');
+  assert.deepEqual([request(s.root, first.id).state, request(s.root, first.id).reason], ['queued', 'This session is busy.']);
   assert.equal(readTask(s.repo, s.id).messages.filter(row => row.text === 'where is the build script?').length, 1, 'the question was not asked again');
   // A turn that asked it again, then failed: the session shows that, so the request is done.
   const second = enqueue(s.root, 'think', { continuationTaskId: s.id, priority: 0, typed: true });
