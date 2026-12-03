@@ -1485,6 +1485,28 @@ function editableThere({ edit = true, state = 'answered', title = 'Make coupons 
   };
   return { listed, machines, answer };
 }
+// A note under a computer's heading in Sessions that is longer than the bar takes as many rows
+// as it wraps to: none of it is cut ("Update ELU on sara-box to"), at 80, 100, 120 and 200
+// columns, and each of its rows fits the bar's row.
+test('a note under a computer\'s heading in Sessions shows whole, wrapped to the bar, at every width', async t => {
+  const { machines, answer } = editableThere(), p = project(later(t)); environment(t, p.parent);
+  machines[0].older = true;
+  const peer = fakePeer({ items: [], sharing: [SARA], machines, repoId: SHOP_REPO, answer }), v = await view(t, { repo: repository(p.root), dashboard: true, peer, columns: 80, rows: 24 });
+  const board = v.panels.board, note = 'Update ELU on sara-box to see its sessions here.';
+  for (const [columns, rows] of [[80, 24], [100, 30], [120, 40], [200, 50]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && board.items.map(plainItem).some(row => /^ ?ON SARA-BOX/.test(row)), `the heading of sara-box at ${columns}`);
+    await until(() => { const items = board.items.map(plainItem), at = items.findIndex(row => row.startsWith(' Update ELU')); return at >= 0 && items.slice(at).map(row => row.trim()).join(' ').startsWith(note); }, `the whole note at ${columns}`, 4000)
+      .catch(error => { throw new Error(`${error.message}:\n${board.items.map(plainItem).join('\n')}`); });
+    const items = board.items.map(plainItem), at = items.findIndex(row => row.startsWith(' Update ELU')), width = board.width - 1;
+    assert.ok(items.every(row => row.trimEnd().length < width), `every row fits the bar at ${columns}:\n${items.join('\n')}`);
+    // As drawn: the screen shows each of its rows.
+    v.current.screen.render();
+    const screen = v.lines().map(line => line.slice(board.aleft, board.aleft + board.width));
+    for (const row of items.slice(at).filter(row => row.trim() && note.includes(row.trim()))) assert.ok(screen.some(line => line.includes(row.trim())), `"${row.trim()}" on the screen at ${columns}`);
+  }
+});
+
 test('/rename and /archive over a session on my other computer rename and archive it there, never "Open a session"; /rename alone opens the same field', async t => {
   const { listed, machines, answer } = editableThere(), p = project(later(t)); environment(t, p.parent);
   const peer = fakePeer({ items: [], sharing: [SARA], machines, repoId: SHOP_REPO, answer }), v = await view(t, { repo: repository(p.root), dashboard: true, peer });
@@ -1841,6 +1863,36 @@ for (const [cols, high] of [[80, 24], [140, 50]]) test(`at ${cols}x${high} every
   assert.doesNotMatch(tail().join(' '), /sara-box/);
   v.input.write('\r'); await until(() => !modal(v, 'Saved to memory'), 'closed');
   assert.deepEqual(peer.sent().filter(row => row.type === 'remoteClean'), [], 'nothing went to sara-box');
+});
+
+// A learning longer than the Saved to memory dialog is wrapped to it, not cut where the row
+// ends: every word of it shows, its rows after the first two columns in, at 80 and at 100
+// columns (the dialog is at most 88 wide), and again for the new width after a resize.
+for (const [cols, high] of [[80, 24], [100, 30]]) test(`at ${cols}x${high} a learning longer than the Saved to memory dialog shows whole, wrapped to it`, async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const long = 'Run node --test test/coupon.test.mjs before you call any change to src/coupon.mjs finished, and say so.';
+  const fake = fakeClis(p.parent, { mode: 'answer', learned: { add: [long, 'Use pnpm, not npm.'], remove: [] } }), previous = Object.fromEntries(['PATH', 'XDG_DATA_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
+  for (const key of Object.keys(previous)) process.env[key] = fake.env[key];
+  owned(t).files.push(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const repo = repository(p.root); registerProject(repo);
+  liveTask(p.root, { id: '4', goal: 'Tidy the logs', state: 'stopped', files: {} }); closeSession(repo, '4');
+  const v = await view(t, { repo, dashboard: true, peer: fakePeer({ items: [] }), columns: cols, rows: high }), title = 'Saved to memory';
+  await send(v, '/archived'); await until(() => v.panels.board.items.map(plainItem).some(row => /^\s*ARCHIVED 1\b/.test(row)), 'the archived group');
+  await send(v, '/archived clean'); await until(() => modal(v, 'Clean up'), 'the question');
+  v.input.write('\r'); await until(() => modal(v, title), 'the result', 20000);
+  const check = () => {
+    const rows = framed(v, title).map(row => row.replace(/┃$/, '')), end = rows.findIndex(row => row.trim() === 'OK'), saved = rows.slice(0, end).filter(row => row.trim());
+    const first = saved.findIndex(row => row.includes('Run node --test')), indent = row => row.length - row.trimStart().length;
+    assert.ok(first >= 0 && saved.length >= 3, saved.join('\n'));
+    // The learning reads whole, over the rows it was wrapped to, and the next one after it.
+    assert.equal(saved.slice(first, -1).map(row => row.trim()).join(' '), long, `at ${v.current.screen.width}:\n${saved.join('\n')}`);
+    assert.equal(saved.at(-1).trim(), 'Use pnpm, not npm.');
+    assert.ok(saved.slice(first + 1, -1).every(row => indent(row) === indent(saved[first]) + 2), `its other rows stand two columns in:\n${saved.join('\n')}`);
+  };
+  check();
+  // Made narrower and wider while it is open: wrapped again for each width.
+  for (const [columns, rows] of [[80, 24], [140, 40]]) { v.output.columns = columns; v.output.rows = rows; v.output.emit('resize'); await until(() => v.current.screen.width === columns, `${columns} columns`); check(); }
+  v.input.write('\r'); await until(() => !modal(v, title), 'closed');
 });
 
 // /archived clean on this computer where 8 of its 9 archived sessions were brought back while
@@ -3821,6 +3873,25 @@ test('Kanban shows teammates\' Tasks as cards in the same columns with their nam
   off = false;
   await until(() => panels.kanbanTeam.hidden, 'no note while it is on the board', 8000);
   await new Promise(resolve => setTimeout(resolve, 3500)); assert.equal(panels.kanbanTeam.hidden, true);
+});
+
+// The line under the board is wrapped inside its box, and the box is as tall as its rows: at
+// 80 and 100 columns "/share on puts it back." was past the box's one row. The board's columns
+// end where the box starts.
+test('the note under Kanban that a project is kept off the team board shows whole at 80, 100 and 160 columns', async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const peer = fakePeer(); peer.teammateTasks = () => []; peer.boardKeptOff = () => true;
+  const v = await view(t, { repo: repository(p.root), peer, columns: 80, rows: 24 }), panels = v.panels;
+  const note = 'Kept off the team board: teammates do not see your sessions here, and theirs are not shown. /share on puts it back.';
+  await send(v, '/kanban'); await until(() => v.current.view === 'kanban' && !panels.kanbanTeam.hidden, 'the note under the board', 8000);
+  for (const [columns, rows, high] of [[80, 24, 4], [100, 30, 4], [160, 40, 3]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && panels.kanbanTeam.height === high, `the box ${high} rows high at ${columns}`, 8000);
+    v.current.screen.render();
+    const shown = v.lines().slice(panels.kanbanTeam.atop + 1, panels.kanbanTeam.atop + high - 1).map(row => row.replace(/^│\s*|\s*│\s*$/g, ''));
+    assert.equal(shown.join(' '), note, `at ${columns}:\n${shown.join('\n')}`);
+    assert.equal(panels.kanbanTeam.top, panels.kanbanBoxes[0].top + panels.kanbanBoxes[0].height);
+  }
 });
 
 // --- Kanban: teammates' sessions, one board for each repository ---
