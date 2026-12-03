@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseWhen, splitWhen, nextRun, saveSchedule, changeSchedule, listSchedules, runDue, runScheduleNow, pauseSchedule, removeSchedule, installScheduler, uninstallScheduler, schedulerFiles } from '../lib/schedules.mjs';
+import { parseWhen, splitWhen, nextRun, saveSchedule, changeSchedule, listSchedules, runDue, runScheduleNow, pauseSchedule, pausable, removeSchedule, installScheduler, uninstallScheduler, schedulerFiles } from '../lib/schedules.mjs';
 import { boardRows, barCells } from '../lib/board.mjs';
 import { atomic, personalDirectory } from '../lib/util.mjs';
 import { saveBot, removeBot } from '../lib/bots.mjs';
@@ -154,9 +154,10 @@ test('a one-time schedule turns off after it runs; pause, run now, and delete', 
   const once = saveSchedule({ root: p.root, goal: 'Release notes draft', when: parseWhen('tomorrow 15:00', at(9, 12)) }, at(9, 12));
   assert.equal(runDue(at(10, 15), { start }), 1);
   assert.equal(listSchedules()[0].enabled, false); assert.equal(listSchedules()[0].nextRunAt, null);
-  assert.throws(() => pauseSchedule(once.id, false, at(10, 16)), /has passed/);
+  assert.throws(() => pauseSchedule(once.id, false, at(10, 16)), { message: 'That one-time run has passed. Change When to run it again, or delete it.' });
+  assert.equal(pausable(listSchedules()[0], at(10, 16)), false, 'p has nothing to do');
   const daily = saveSchedule({ root: p.root, goal: 'Triage new issues', when: parseWhen('weekdays 9:00', at(10, 16)) }, at(10, 16));
-  pauseSchedule(daily.id, true);
+  pauseSchedule(daily.id, true); assert.equal(pausable(listSchedules().find(row => row.id === daily.id), at(10, 16)), true, 'a paused one resumes');
   assert.equal(runDue(at(11, 9), { start }), 0, 'paused');
   assert.equal(Date.parse(pauseSchedule(daily.id, false, at(11, 10)).nextRunAt), at(12, 9).getTime());
   // The one-time run is still pending, so only the daily schedule can run now.

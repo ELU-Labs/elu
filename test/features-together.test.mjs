@@ -234,9 +234,10 @@ test('a message from another computer of the project that the turn reads and doe
   assert.match(there, CARRIED); assert.equal(here, there.replace(/^Read /, 'Read on @box '));
   assert.deepEqual([s.there(), s.here()].map(list => list.filter(row => row.whileWorking).length), [0, 0], 'no answer is made up on either');
   await until(() => s.task().state !== 'running', 'the turn there ends'); s.look();
-  // Its reply answers it, once on each, and the lines stay as they were.
+  // Its reply answers it, once on each, and the line on both says so.
   assert.deepEqual([s.there(), s.here()].map(list => list.filter(row => row.lead && row.text.includes(QUESTION)).length), [1, 1]);
-  assert.deepEqual(lines(s, QUESTION), [there, here]);
+  const [then, thenHere] = lines(s, QUESTION);
+  assert.match(then, ANSWERED); assert.equal(thenHere, then.replace(/^Read /, 'Read on @box '));
 });
 
 // /model NAME and a message, typed while a turn works (test/terminal.test.mjs), waits for that
