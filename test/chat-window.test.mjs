@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { PassThrough } from 'node:stream';
 import { project } from './helpers.mjs';
+import { liveTask } from './peer-helpers.mjs';
 import { repository } from '../lib/git.mjs';
 import { registerProject } from '../lib/projects.mjs';
 import { saveTask, taskDir } from '../lib/state.mjs';
@@ -39,10 +43,11 @@ function longSession(repo, id, turns) {
   }
   saveTask(repo, { id, kind: 'conversation', goal: 'Read the long report', state: 'answered', worktree: repo.root, branch: null, base: null, createdAt: at(0), runs, reviews: [], responses: [], messages, sessions: {}, activeRole: null, activeLog: null });
 }
-async function open(t, turns) {
+async function open(t, turns, { title = /Read the long report/, ready = view => /\[reply \d+\]/.test(bare(view.panels.chat.getContent())), setup = null } = {}) {
   const p = project({ after: close => t.after(close) });
   environment(t, { XDG_CONFIG_HOME: path.join(p.parent, 'personal'), XDG_DATA_HOME: path.join(p.parent, 'data'), TERM: 'xterm-256color', ELU_NO_COLOR: '1' });
-  const repo = repository(p.root); registerProject(repo); longSession(repo, '1', turns);
+  const repo = repository(p.root); registerProject(repo);
+  if (setup) setup(p); else longSession(repo, '1', turns);
   const input = new PassThrough(), output = new PassThrough();
   input.isTTY = output.isTTY = true; input.setRawMode = () => {}; output.columns = 100; output.rows = 30; output.on('data', () => {});
   let rendered = null;
@@ -56,10 +61,10 @@ async function open(t, turns) {
   });
   await until(() => rendered, 'the first draw');
   const board = () => rendered.panels.board, chat = () => rendered.panels.chat;
-  await until(() => board().items.some(item => /Read the long report/.test(bare(item.getText()))), 'its row').catch(error => { throw new Error(`${error.message}\n${rendered.screen.screenshot(0, 100, 0, 30).replace(/\x1b\[[\d;]*m/g, '')}`); });
-  board().focus(); board().select(board().items.findIndex(item => /Read the long report/.test(bare(item.getText()))));
+  await until(() => board().items.some(item => title.test(bare(item.getText()))), 'its row');
+  board().focus(); board().select(board().items.findIndex(item => title.test(bare(item.getText()))));
   input.write('\r');
-  await until(() => rendered.session === '1' && /\[reply \d+\]/.test(bare(chat().getContent())), 'its chat');
+  await until(() => rendered.session && ready(rendered), 'its chat');
   chat().focus();
   return { input, chat, get current() { return rendered; } };
 }
@@ -111,4 +116,21 @@ test('a draw of a long session looks at the logs of the turns it shows, not of e
   await until(() => v.current !== before, 'a draw'); await pause(100);
   fs.lstatSync = real;
   assert.ok(looked.size > 0 && looked.size <= 120, `the logs of the turns drawn (${looked.size})`);
+});
+
+// Git ran on the window's own thread: the Changes count of a session was read every ten seconds
+// or so, and every five while its Changes showed, and each read held keys and draws until Git
+// was done. Here Git takes a second and a half for each diff: the window keeps drawing meanwhile.
+test('the window keeps drawing while Git reads what a session changed', { timeout: 60000 }, async t => {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), bin = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-git-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff "*) sleep 1.5;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const v = await open(t, 0, { title: /Trim coupon codes/, ready: view => /Trim coupon codes/.test(bare(view.panels.chat.getContent())), setup: p => {
+    liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+    environment(t, { PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+  } });
+  const delay = monitorEventLoopDelay({ resolution: 10 }); delay.enable();
+  await until(() => /Changes 1/.test(v.current.panels.sessionTabs.getText()), 'its count of changed files', 30000);
+  delay.disable();
+  assert.ok(delay.max / 1e6 < 700, `the window waited ${Math.round(delay.max / 1e6)} ms at most`);
 });
