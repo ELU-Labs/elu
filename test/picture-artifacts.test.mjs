@@ -421,6 +421,27 @@ test('a note under a chart that is a picture draws as Markdown and copies as wri
   assert.equal(terminal.sent.length, 1); assert.deepEqual(terminal.printed, []);
 });
 
+// A copy from a table taller than the tab holds its rows as they read: not the two columns the
+// rows are drawn in from, nor the scrollbar's thumb at the right of the row it sits on.
+test('a copy of the rows of a table taller than the Artifacts tab leaves out the inset and the scrollbar', { timeout: 60000 }, async t => {
+  const TABLE = { kind: 'table', label: 'Cases', columns: ['Case', 'Score'], rows: Array.from({ length: 60 }, (_, at) => [`case ${at}`, at]) };
+  const copied = [], p = start(t, {}, { data: { blocks: [TABLE] } });
+  const v = await view(t, p, 'kitty', { columns: 100, rows: 30, clipboard: text => copied.push(text) });
+  await onRow(v, /Raise the accuracy/); await openArtifacts(v);
+  await until(() => /case 0\b/.test(v.panels.artifacts.getText()), 'the table');
+  // Scrolled until the thumb is on a row of the table.
+  const box = v.panels.artifacts, x0 = box.aleft + box.ileft, x1 = box.aleft + box.width - 1 - box.iright, y0 = box.atop + box.itop, lines = () => box.getText().split('\n'), thumb = () => lines().findIndex(line => line.endsWith('┃'));
+  for (let n = 0; n < 12; n++) v.input.write('\x1b[B');
+  await until(() => thumb() > 0 && /^\s+case \d+/.test(lines()[thumb()]), 'the thumb beside a row of the table');
+  const at = thumb(), rows = lines(), own = row => rows[row].slice(2, -2).replace(/\s+$/, '');
+  drag(v, { x: x0, y: y0 + at }, { x: x1, y: y0 + at });
+  await until(() => copied.length === 1, 'the copy of one row');
+  assert.equal(copied[0], own(at)); assert.match(copied[0], /^\s*case \d+ +\d+$/);
+  drag(v, { x: x0, y: y0 + at - 1 }, { x: x1, y: y0 + at + 1 });
+  await until(() => copied.length === 2, 'the copy of three rows');
+  assert.equal(copied[1], [at - 1, at, at + 1].map(own).join('\n')); assert.doesNotMatch(copied[1], /┃/);
+});
+
 test('the Task of a session whose chart is a picture shows its artifact\'s refresh script as written; the picture is away while the Task is over it, and back after', { timeout: 60000 }, async t => {
   const REFRESH = ['#!/bin/sh', '# Prints the last run: `cat .evals/chat.json`', 'run=$(cat .evals/chat.json)', 'echo "**kept** as _written_ <b>"', 'printf "%s" "$run"'].join('\n');
   const p = start(t);
