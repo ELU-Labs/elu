@@ -229,6 +229,9 @@ test('Tasks go only to teammates on a team the project is shared with, again whe
 });
 
 // Every Task reaches a teammate's Kanban: ELU sets no limit of its own on how many.
+// How long a list a teammate refused waits before it goes again: long enough that the looks
+// right after the refusal fall inside it on a busy computer, where they can take most of a second.
+const AGAIN_MS = 2500;
 test('every Task of a teammate reaches the Kanban: a list too long for one message goes in parts the other side joins, and a build from before parts gets what it can read', async t => {
   const crew = makeTeam(t), ana = crew.founder.identity, sara = crew.member, bob = withHome(newHome(t), () => createIdentity({ name: 'bob' }));
   await withHome(sara.home, async () => {
@@ -240,7 +243,7 @@ test('every Task of a teammate reaches the Kanban: a list too long for one messa
     const id = n => `t-${n.toString(16).padStart(8, '0')}`;
     for (let n = 1; n <= 45; n++) writePlans(app.root, n, [plan({ id: id(n), title: `Task ${n}` })]);
     assert.equal(planRows(now).length, 45, 'every Task is told');
-    const daemon = Object.assign(new PeerDaemon({ conductor: () => {}, testing: { lists: { paceMs: 1, retryMs: 1, againMs: 400 } } }), { me, node: { dial() {}, leave() {} } }); daemon.methods = daemon.extensions();
+    const daemon = Object.assign(new PeerDaemon({ conductor: () => {}, testing: { lists: { paceMs: 1, retryMs: 1, againMs: AGAIN_MS } } }), { me, node: { dial() {}, leave() {} } }); daemon.methods = daemon.extensions();
     // A teammate's machine: it answers each part it is sent, as a build that joins parts does.
     const connect = (who, teamId, extra = {}) => {
       const wire = { out: '', answer: () => ({ result: { ok: true } }) }, socket = Object.assign(new EventEmitter(), { destroyed: false, destroy() { this.destroyed = true; this.emit('close'); } });
@@ -286,7 +289,7 @@ test('every Task of a teammate reaches the Kanban: a list too long for one messa
     await settle(); daemon.tellPlans(); await settle();
     assert.equal(toAna.parts().filter(part => part.seq === 0).length, 2, 'not again at once');
     toAna.wire.answer = () => ({ result: { ok: true } });
-    await settle(450); daemon.tellPlans(); await until(() => toAna.parts().filter(part => part.last).length === 2);
+    await settle(AGAIN_MS + 50); daemon.tellPlans(); await until(() => toAna.parts().filter(part => part.last).length === 2);
     const again = toAna.parts().slice(parts.length + 2);
     assert.deepEqual([again.map(part => part.seq), new Set(again.map(part => part.id)).size, again[0].id === parts[0].id], [again.map((_, n) => n), 1, false]);
     assert.ok(again.flatMap(part => part.rows).some(task => task.title === 'Task 400 again')); assert.equal(again.flatMap(part => part.rows).length, 400);
