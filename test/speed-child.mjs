@@ -118,8 +118,9 @@ if (mode === 'window' || mode === 'idle-window' || mode === 'page') {
   await until(() => rendered.screen.focused === board, 'its row');
   input.write('\r');
   await until(() => rendered.session === id, 'its chat');
-  // The first count of its changes (read on a thread of its own as the chat opens) is in by then.
-  await sleep(quiet ? Math.max(warmMs, 15000) : warmMs);
+  // The first count of its changes (read on a thread of its own as the chat opens, which reads
+  // the session's record whole there once: seconds at 5x) is in by then.
+  await sleep(quiet ? Math.max(warmMs, 30000) : warmMs);
   // PgUp presses that arrive together, three times over, with no tick drawing between (refreshMs
   // of an hour): for each, the draws they took, how long the window was busy until it was quiet
   // again, and how many entries the chat drew before its line that counts the earlier ones.
