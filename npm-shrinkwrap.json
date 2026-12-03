@@ -13,8 +13,7 @@
         "linux"
       ],
       "dependencies": {
-        "blessed": "0.1.81",
-        "hyperdht": "6.37.0"
+        "blessed": "0.1.81"
       },
       "bin": {
         "elu": "bin/elu.cjs"
