@@ -12,6 +12,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 
@@ -22,8 +24,25 @@ for (const name of ['readSync', 'readFileSync']) {
   const real = fs[name];
   fs[name] = function (...args) { const value = real.apply(this, args); counted.bytes += typeof value === 'number' ? value : value?.length ?? 0; return value; };
 }
+// Bytes it has written, the same way: what the system counts, else what Node's file writes were given.
+const size = data => typeof data === 'string' ? Buffer.byteLength(data) : data?.byteLength ?? 0;
+for (const [name, at] of [['writeSync', 1], ['writeFileSync', 1], ['appendFileSync', 1]]) {
+  const real = fs[name];
+  fs[name] = function (...args) { counted.written = (counted.written ?? 0) + size(args[at]); return real.apply(this, args); };
+}
 const proc = fs.existsSync('/proc/self/io');
-const readBytes = () => proc ? Number(/rchar: (\d+)/.exec(fs.readFileSync('/proc/self/io', 'utf8'))[1]) : counted.bytes;
+const ioCount = name => Number(new RegExp(`${name}: (\\d+)`).exec(fs.readFileSync('/proc/self/io', 'utf8'))[1]);
+const readBytes = () => proc ? ioCount('rchar') : counted.bytes;
+const writtenBytes = () => proc ? ioCount('wchar') : counted.written ?? 0;
+// The time this process spent on a core, in ms: its own and the system's on its behalf.
+const cpuMs = () => { const used = process.cpuUsage(); return (used.user + used.system) / 1000; };
+// The times it ran Git, counted before any of ELU is loaded.
+const counts = { git: 0 };
+for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
+  const real = childProcess[name];
+  childProcess[name] = function (file, ...rest) { if (path.basename(String(file)) === 'git') counts.git++; return real.call(this, file, ...rest); };
+}
+syncBuiltinESMExports();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const median = values => values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null;
 async function until(check, what, timeout = 120000) {
@@ -40,11 +59,13 @@ function timeTicks(delays) {
   return ticks;
 }
 // The reads of the idle time, by second, and the ticks in it.
+// writes: bytes written a second; cpu: the share of one core it used, in percent; git: the
+// times it ran Git.
 async function idle(idleMs, ticks) {
-  const from = readBytes(), first = ticks.length, started = performance.now();
+  const from = readBytes(), wrote = writtenBytes(), busy = cpuMs(), git = counts.git, first = ticks.length, started = performance.now();
   await sleep(idleMs);
   const seconds = (performance.now() - started) / 1000;
-  return { reads: Math.round((readBytes() - from) / seconds), counter: proc ? 'rchar' : 'fs', idleTicks: ticks.slice(first) };
+  return { reads: Math.round((readBytes() - from) / seconds), writes: Math.round((writtenBytes() - wrote) / seconds), cpu: (cpuMs() - busy) / 10 / seconds, git: counts.git - git, counter: proc ? 'rchar' : 'fs', idleTicks: ticks.slice(first) };
 }
 const say = value => { process.stdout.write(`SPEED ${JSON.stringify(value)}\n`); };
 
@@ -137,7 +158,9 @@ if (mode === 'peer') {
   daemon.tick = () => { const started = performance.now(); try { return tick(); } finally { ticks.push(performance.now() - started); } };
   daemon.timer = setInterval(() => daemon.tick(), daemon.tickMs); daemon.tick();
   await sleep(warmMs);
-  const result = await idle(idleMs, ticks);
+  // The rows of the session it follows, as files: each write of one is a new file (atomic).
+  const rows = () => fs.readdirSync(peerFile('remote', 'host')).filter(name => name.endsWith('.json')).map(name => `${name}:${fs.statSync(peerFile('remote', 'host', name)).ino}`);
+  const kept = rows(), result = await idle(idleMs, ticks), rowsWritten = rows().filter(row => !kept.includes(row)).length;
   // Then ticks that each do every look a tick does now and then (the cards and Tasks every 5 s,
   // the status every 10 s, the repositories every 30 s): the most a tick costs.
   clearInterval(daemon.timer);
@@ -147,7 +170,7 @@ if (mode === 'peer') {
     const started = performance.now(); tick(); full.push(performance.now() - started);
     await sleep(50);
   }
-  say({ mode, ...result, tick: median(result.idleTicks), fullTick: median(full.slice(1)), fullTicks: full });
+  say({ mode, ...result, rowsWritten, tick: median(result.idleTicks), fullTick: median(full.slice(1)), fullTicks: full });
   daemon.closed = true; try { daemon.release(); } catch { /* Gone with the folder. */ }
   process.exit(0);
 }

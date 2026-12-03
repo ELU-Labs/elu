@@ -19,8 +19,10 @@ import { viewTask } from '../lib/projects.mjs';
 // - a warm read of the session (nothing changed since the last) takes under 5 ms;
 // - saving one new message writes under 64 KB;
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
-// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
-const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
+// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s;
+// - the peer daemon, idle with nothing changing, uses under 2% of a core, runs no Git, writes no
+//   row of the session it follows and under 4 KB/s in all.
+const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024, IDLE_CPU = 2, IDLE_WRITES = 4 * 1024;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -177,6 +179,26 @@ test('the window, the conductor and the peer daemon, idle with nothing changing,
     const { window, conductor, peer } = runs[scale];
     t.diagnostic(`${scale}x idle reads: window ${kb(window.reads)} in the chat and ${kb(window.agents.reads)} in Agents, conductor ${kb(conductor.reads)}, peer daemon ${kb(peer.reads)} (median tick ${ms(peer.tick)}); counted by ${window.counter}`);
     for (const [name, reads] of [['window in the chat', window.reads], ['window in Agents', window.agents.reads], ['conductor', conductor.reads], ['peer daemon', peer.reads]]) if (!(reads < IDLE_READS)) failures.push(`${scale}x: the ${name}, idle, read ${kb(reads)}`);
+  }
+  assert.deepEqual(failures, []);
+});
+
+// 2026-12-03: the peer daemon of a computer whose sessions another computer of the owner's
+// followed, 104 of them and nearly all at rest, took 7-8.5% of a core and read 386-400 KB/s with
+// nothing changing. Every 2 s it looked at each session again, read its Task and artifacts and
+// ran Git for its diff (50 runs in 45 s), and a long session's two rows were written again
+// whether they changed or not (14 KB/s at 1x, 24 KB/s at 5x). A session is now looked at again
+// only once one of its files changed (lib/peer/remote.mjs lookStamp), and a row written only
+// when what it holds changed.
+test('the peer daemon, idle with nothing changing, uses under 2% of a core, runs no Git and writes no row of the session it follows, at the session\'s size and five times it', { timeout: 600000 }, async t => {
+  const runs = await runProcesses(), failures = [];
+  for (const scale of [1, 5]) {
+    const { peer } = runs[scale];
+    t.diagnostic(`${scale}x idle peer daemon: ${peer.cpu.toFixed(2)}% of a core, ${kb(peer.writes)} written, ${peer.git} Git runs, ${peer.rowsWritten} rows written (median tick ${ms(peer.tick)})`);
+    if (!(peer.cpu < IDLE_CPU)) failures.push(`${scale}x: the peer daemon, idle, used ${peer.cpu.toFixed(2)}% of a core`);
+    if (peer.git) failures.push(`${scale}x: the peer daemon, idle, ran Git ${peer.git} times`);
+    if (peer.rowsWritten) failures.push(`${scale}x: the peer daemon, idle, wrote ${peer.rowsWritten} rows of the session it follows`);
+    if (!(peer.writes < IDLE_WRITES)) failures.push(`${scale}x: the peer daemon, idle, wrote ${kb(peer.writes)}`);
   }
   assert.deepEqual(failures, []);
 });
