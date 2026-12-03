@@ -14,6 +14,7 @@ import { proposeTask, approveTask, planFile } from '../lib/plan.mjs';
 import { saveRequest, pendingRequests } from '../lib/workspace.mjs';
 import { ASIDE_ANSWERED, saveAside } from '../lib/message-aside.mjs';
 import { saveTask, readTask, taskDir, lock } from '../lib/state.mjs';
+import { conversationEntries, archivedRecord } from '../lib/projects.mjs';
 import { processIdentity } from '../lib/process.mjs';
 
 // The owner typed a message over a session on his other computer and the pane drew it above
@@ -368,7 +369,11 @@ for (const kind of ['here', 'remote']) test(`a chat longer than its pane, at its
     await resizeTo(v, columns, rows); end = ends(v);
     assert.equal(end.shown, end.last, `not at its end at ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
   }
-  // Paged up by the owner: it stays on the lines he paged to, at every size.
+  // Made too small to draw, in both directions or in one, and back: still at its end.
+  for (const [columns, rows] of [[40, 10], [79, 10], [40, 20], [60, 24], [80, 12]]) {
+    await resizeTo(v, columns, rows); await resizeTo(v, 80, 24); end = ends(v);
+    assert.equal(end.shown, end.last, `not at its end after ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
+  }
   await resizeTo(v, 140, 50); chat.focus(); v.input.write('\x1b[5~'); await pause(200); v.input.write('\x1b[5~'); await pause(200);
   const first = flat(onScreen(v).shown[0]).split(' ').slice(0, 4).join(' ');
   assert.notEqual(ends(v).shown, ends(v).last, 'paged up');
@@ -377,6 +382,10 @@ for (const kind of ['here', 'remote']) test(`a chat longer than its pane, at its
     assert.notEqual(end.shown, end.last, `back at the end at ${columns}x${rows}, though he paged up`);
     assert.ok(flat(onScreen(v).shown.join('\n')).includes(first), `"${first}" left the pane at ${columns}x${rows}:\n${onScreen(v).rows.join('\n')}`);
   }
+  // And after the window was too small to draw.
+  await resizeTo(v, 40, 10); await resizeTo(v, 140, 50); end = ends(v);
+  assert.notEqual(end.shown, end.last, 'back at the end after 40x10, though he paged up');
+  assert.ok(flat(onScreen(v).shown.join('\n')).includes(first), `"${first}" left the pane after 40x10:\n${onScreen(v).rows.join('\n')}`);
 });
 
 // While a session here works: nothing is drawn under the owner's waiting message, and the
@@ -603,4 +612,34 @@ test('a click on the count of messages that wait shows the first of them at the 
   assert.ok(!onScreen(v).shown.some(row => row.includes('waits for your yes')), 'the message that waits is above, out of sight');
   sessionTabs.emit('click', { x: sessionTabs.aleft + sessionTabs.getText().indexOf('1 waiting'), y: sessionTabs.atop });
   await until(() => onScreen(v).shown[0]?.includes('ana on @my-box (waits for your yes)'), `the first row of the chat:\n${onScreen(v).rows.join('\n')}`);
+});
+
+// What his other computer (or a teammate's) wrote to the session's working bot reads as theirs,
+// waiting and after its turn took it, as one written to no bot does: never "You → @lead" here,
+// and never his own words in what the lessons pass keeps.
+test('a message another computer wrote to the session\'s working bot names who wrote it, held and after its turn', { timeout: 60000 }, async t => {
+  const p = start(t), id = '4', { repo } = liveTask(p.root, { id, goal: 'Fix the report', state: 'ready' }), dir = taskDir(repo, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const logFile = path.join(dir, 'lead-1.log');
+  logged(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'result', structured_output: { outcome: 'done', summary: 'It is fixed.' } }]);
+  // As lib/runner.mjs writes them: a message to the bot (to) from the box (computer), one taken by the running turn (during), and his own here.
+  saveTask(repo, { ...readTask(repo, id), permissions: 'ask', state: 'answered', runs: [{ role: 'lead', vendor: 'claude', logFile, code: 0, startedAt: ago(9.2), at: ago(9) }], messages: [
+    { at: ago(10), text: 'Fix the report' },
+    { at: ago(6), text: 'Typed here to lead', to: '@lead' },
+    { at: ago(5), text: 'From the box to lead', to: '@lead', computer: BOX },
+    { at: ago(3), text: 'From the box during', to: '@lead', computer: BOX, during: true },
+  ] });
+  saveRequest(p.root, 'Held from the box to lead', null, { priority: 0, attempts: 0, notBefore: null, computer: BOX, state: 'queued', continuationTaskId: id, bot: 'lead', queuedAt: ago(1), createdAt: ago(1) });
+  const task = readTask(repo, id), entries = conversationEntries(repo, task, { all: true });
+  assert.deepEqual(entries.filter(entry => /lead$/.test(entry.text)).map(entry => [entry.role, entry.computer ?? null]), [['You → @lead', null], ['You → @lead', BOX]]);
+  assert.equal(entries.find(entry => entry.text === 'From the box during').computer, BOX);
+  assert.deepEqual(archivedRecord(repo, task).messages.filter(row => row.from === 'owner').map(row => row.text), ['Fix the report', 'Typed here to lead'], 'only what he typed here is his');
+  const v = await view(p, { columns: 140, rows: 70, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  await until(() => v.panels.chat.getText().includes('Held from the box to lead'), 'the chat shows');
+  const said = v.panels.chat.getText(), head = text => rowsOf(said)[rowsOf(said).findIndex(row => row.includes(text)) - 1] ?? '';
+  assert.match(head('Typed here to lead'), /^You → @lead\b/);
+  assert.match(head('From the box to lead'), /^ana on @my-box → @lead\b/);
+  assert.match(head('From the box during'), /^ana on @my-box → @lead\b/);
+  assert.match(head('Held from the box to lead'), /^ana on @my-box → @lead \(/);
 });

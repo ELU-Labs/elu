@@ -150,6 +150,17 @@ test('the project is named only when the rows come from more than one', () => {
   assert.equal(line(find(two, 'task', '3'), 24, narrow), '? Add a loyalty…     30m');
   // One project with a teammate's row from no project is still one project.
   assert.equal(barColumns(boardRows([shop], now, { items: [{ ...items[0], root: undefined, project: undefined }] }), 40).project, 0);
+  // So is one shared project that my other computer lists too: its rows there have a root of
+  // their own (remote:KEY), and the folder here of the same project (localRoot). No column
+  // repeats "shop" on every row.
+  const there = { ...remoteRow({ id: 'remote-1', machine: 'b'.repeat(64), createdAt: at(20), lastAt: at(5), title: 'Sort the imports', state: 'answered' }, 'devbox', now), project: 'shop', localRoot: '/p/shop' };
+  const shared = [...one, there];
+  assert.equal(new Set(shared.map(row => row.root)).size, 2);
+  assert.deepEqual(barColumns(shared, 30), { project: 0, clock: 0 });
+  assert.equal(barCells(find(one, 'task', '1'), 30, now, barColumns(shared, 30)).length, 3, 'icon, title, age: no project');
+  // Two projects, one of them shared with that computer, are still named; and two folders of the same name are two projects.
+  assert.equal(barColumns([...two, there], 40).project, 8);
+  assert.equal(barColumns(boardRows([shop, { ...billing, name: 'shop' }], now, extra), 40).project, 4);
 });
 
 test('every kind of row is listed once, under a heading that counts its group', () => {
@@ -267,6 +278,10 @@ test('a schedule is listed once, by its run, with ◷ in front of its name: ther
   assert.deepEqual(paused.map(row => [row.kind, row.group, row.order]), [['schedule', 3, -Date.parse(every.lastRunAt)]]);
   assert.deepEqual(boardSections(paused).filter(line => line.header).map(line => line.header), ['Recent']);
   assert.match(line(paused[0], 40), /^· ◷ Get the issues from the… +paused$/); assert.equal(barCells(paused[0], 40, now)[1].tone, 'muted');
+  assert.deepEqual(rowActions(paused[0]), [['enter', 'open'], ['r', 'run now'], ['p', 'resume'], ['x', 'delete']]);
+  // A one-time schedule paused until its time passed has no next run to resume: p is not offered.
+  const passed = boardRows([{ ...home, tasks: [], closed: [], archived: [] }], now, { schedules: [{ ...every, when: { kind: 'once', at: at(14), label: 'once' }, enabled: false }] });
+  assert.deepEqual(rowActions(passed[0]), [['enter', 'open'], ['r', 'run now'], ['x', 'delete']]);
   // One that never ran sorts by when it was made.
   const never = boardRows([{ ...home, tasks: [], closed: [], archived: [] }], now, { schedules: [{ ...every, enabled: false, runs: 0, lastTaskId: null, lastRequestId: null, lastRunAt: null }] });
   assert.deepEqual(never.map(row => [row.group, row.order]), [[3, -Date.parse(every.createdAt)]]);

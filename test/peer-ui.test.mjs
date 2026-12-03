@@ -2108,6 +2108,29 @@ test('over a session on my other computer, /agent and a click on a reply heading
   assert.deepEqual(peer.sent().filter(row => /^remote(Send|Start)$/.test(row.type)), [], 'nothing was sent there');
 });
 
+// Another computer's heading in Sessions keeps its count, and says when it is offline, however
+// long its name: the name is cut first, then its owner left out. A heading that filled the row
+// was wrapped by blessed, and its count and its offline went to a row that is not drawn.
+for (const [columns, rows] of [[80, 24], [120, 40]]) test(`at ${columns}x${rows} the heading of another computer keeps its count and says offline, however long its name`, async t => {
+  const at = new Date().toISOString(), id = '77777777-7777-4777-8777-777777777777', wide = columns > 80;
+  const remote = [{ id, machine: SARA, createdAt: at, lastAt: at, title: 'Run the nightly checks', state: 'answered', steps: [], entries: [{ role: 'You', at, text: 'Run the nightly checks' }], approvals: [] }];
+  const p = project(later(t)); environment(t, p.parent);
+  const peer = fakePeer({ items: [], sharing: [SARA], remote }), roster = peer.peerStatus, there = { box: 'sara-box', online: true };
+  peer.peerStatus = () => { const status = roster(); Object.assign(status.teams[0].members.find(member => member.key === SARA), there); return status; };
+  const v = await view(t, { repo: repository(p.root), dashboard: true, peer, columns, rows }), board = v.panels.board;
+  // The heading's row as drawn, inside the list's border: the heading, its count, then a rule to the end.
+  const drawn = () => v.lines().map(line => line.slice(board.aleft, board.aleft + board.width)).find(line => /^\s*ON /.test(line))?.trim() ?? '';
+  const reads = heading => new RegExp(`^${heading} 1(?: ─+)?$`);
+  for (const [box, online, heading] of [
+    ['sara-box', true, 'ON SARA-BOX · SARA'], ['devbox', false, wide ? 'ON DEVBOX · SARA · OFFLINE' : 'ON DEVBOX · OFFLINE'],
+    ['Office-MacBook-Pro', true, wide ? 'ON OFFICE-MACBOOK-PRO · SARA' : 'ON OFFICE-MACB… · SARA'], ['Office-MacBook-Pro', false, wide ? 'ON OFFICE-… · SARA · OFFLINE' : 'ON OFFICE-M… · OFFLINE'],
+    ['Office-MacBook-Pro-2024', false, wide ? 'ON OFFICE-… · SARA · OFFLINE' : 'ON OFFICE-M… · OFFLINE'],
+  ]) {
+    Object.assign(there, { box, online });
+    await until(() => reads(heading).test(drawn()), `${box} ${online ? 'online' : 'offline'}: ${heading}`).catch(error => { throw new Error(`${error.message}\nDrawn: ${drawn()}`); });
+  }
+});
+
 test('status typed on the row of a running session on my other computer is a message and stops nothing there; s then Enter stops it', async t => {
   const at = new Date().toISOString(), id = '66666666-6666-4666-8666-666666666666';
   const remote = [{ id, machine: SARA, createdAt: at, lastAt: at, title: 'Run the nightly checks', state: 'running', steps: [], entries: [{ role: 'You', at, text: 'Run the nightly checks' }], approvals: [] }];
@@ -3056,6 +3079,16 @@ test('share, invite and join use the open project', async t => {
   assert.equal(shares(), before, 'nothing shared');
   assert.ok(!peer.calls.some(row => row[0] === 'joinedProject'), 'a code made in the first project names none');
   assert.deepEqual(peer.calls.find(row => row[0] === 'saveTeamAccess').slice(1), ['team-2', { handling: 'auto', rules: '', root: p.root }]);
+});
+
+// With no team there is nobody to share with: a share saved then would reach no team, one made
+// later included. /share says there is no team, and saves nothing.
+test('/share on no team says so and shares nothing', async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const peer = fakePeer({ teamless: true }), v = await view(t, { repo: repository(p.root), peer });
+  await send(v, '/share web');
+  await until(() => /No team yet\. Invite someone with \/invite, or join with \/join CODE\./.test(v.panels.status.getText()), 'no team');
+  assert.equal(peer.calls.some(row => row[0] === 'share'), false);
 });
 
 test('a code made in another project of the team: /join takes the open project as that one, before what teammates can do here is saved', async t => {

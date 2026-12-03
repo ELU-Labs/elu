@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { fakeClis, temp } from './helpers.mjs';
-import { TOP_AGENTS, agentSpend, agentTable, byCost, cleanTopAgents, compact, costText, modelLabel, moneyText, runSpends, runUsage, shareText, topAgentsWire, unpricedModels } from '../lib/agent-spend.mjs';
+import { TOP_AGENTS, agentSpend, agentTable, byCost, cleanTopAgents, compact, costText, inPeriod, modelLabel, moneyText, periodBounds, runSpends, runUsage, shareText, topAgentsWire, unpricedModels } from '../lib/agent-spend.mjs';
 import { usageTotal } from '../lib/terminal.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -93,6 +93,40 @@ test('top agents are one row per agent in a session, named as the chat names the
   assert.equal(moneyText(idle.costUsd, idle.partial, idle.runs), '$0.00'); assert.equal(usageTotal([{ name: 'here', costUsd: idle.costUsd, partial: idle.partial, runs: idle.runs }]).costUsd, 0);
   // Tasks of any shape a state file may hold do not break it.
   assert.deepEqual(agentSpend([{ root: '/r', tasks: [{ id: '1' }, { id: '2', runs: null }, null] }], { now: NOW }).rows, []);
+});
+
+// The Usage tab counts every run on every draw while it is open. A session that has not run in
+// the period is passed over once its record was looked at: 671 sessions of 35,200 runs, most
+// of them older than a week, took 40 ms a draw, nearly all of it making dates for old runs.
+test('Usage passes over a session with nothing in the period without reading its runs again, and counts the same runs as before', () => {
+  let reads = 0;
+  const old = days => { const at = daysAgo(days); return Object.freeze({ role: 'lead', vendor: 'claude', costUsd: 1, get at() { reads++; return at; } }); };
+  const frozen = value => Object.freeze({ ...value, runs: Object.freeze(value.runs) });
+  const history = Array.from({ length: 50 }, (_, id) => frozen(task(id + 10, `Old ${id}`, Array.from({ length: 40 }, (_, at) => old(30 + at)), { createdAt: daysAgo(80) })));
+  const projects = [{ root: '/work/shop', tasks: [...history, frozen(task(1, 'Today', [run('lead', { costUsd: 2 })])), frozen(task(2, 'This week', [run('lead', { at: daysAgo(3), costUsd: 4 })]))] }];
+  agentSpend(projects, { now: NOW }); agentSpend(projects, { now: NOW, days: 7 });
+  reads = 0;
+  const today = agentSpend(projects, { now: NOW }), week = agentSpend(projects, { now: NOW, days: 7 });
+  assert.equal(reads, 0, 'no run of a session older than the period is read again');
+  assert.deepEqual(today.rows.map(row => [row.title, row.costUsd]), [['Today', 2]]);
+  assert.deepEqual(week.rows.map(row => [row.title, row.costUsd]), [['This week', 4], ['Today', 2]]);
+  // A session that runs again is a new record, and counts.
+  const again = frozen({ ...history[0], runs: [...history[0].runs, run('lead', { costUsd: 5 })] });
+  assert.deepEqual(agentSpend([{ root: '/work/shop', tasks: [again, ...history.slice(1)] }], { now: NOW }).rows.map(row => [row.title, row.costUsd]), [['Old 0', 5]]);
+  // A record that is not frozen may change where it is, and is read every time.
+  const loose = task(99, 'Loose', [old(40)]), shop = [{ root: '/work/shop', tasks: [loose] }];
+  assert.deepEqual(agentSpend(shop, { now: NOW }).rows, []);
+  loose.runs.push(run('lead', { costUsd: 3 }));
+  assert.deepEqual(agentSpend(shop, { now: NOW }).rows.map(row => [row.title, row.costUsd]), [['Loose', 3]]);
+  // The period's first and last ms hold the same runs inPeriod does: today by this computer's
+  // calendar day, the last seven days from the start of the sixth day before, and from the start
+  // of a day another computer of mine names.
+  const start = new Date(NOW); start.setHours(0, 0, 0, 0); const next = new Date(NOW); next.setHours(24, 0, 0, 0);
+  const times = [start.getTime() - 6 * 86400000 - 1, start.getTime() - 6 * 86400000, start.getTime() - 1, start.getTime(), NOW, NOW + 60000, NOW + 60001, next.getTime() - 1, next.getTime(), NaN];
+  for (const [days, dayStart] of [[1, null], [7, null], [1, start.getTime() - 3600000], [7, start.getTime() + 3600000]]) {
+    const { from, to } = periodBounds(NOW, days, dayStart);
+    for (const at of times) assert.equal(Number.isFinite(at) && at >= from && at <= to, inPeriod(at, NOW, days, dayStart), `${days} days from ${dayStart}: ${at}`);
+  }
 });
 
 // One Claude Code session that changes model: two turns on Opus, then /model sonnet and two on
