@@ -100,7 +100,7 @@ if (mode === 'conductor') {
   // and the Orchestrator's wake every 20 s): the most a tick costs.
   clearInterval(conductor.timer);
   const full = [];
-  for (let n = 0; n < 9; n++) {
+  for (let n = 0; n < 16; n++) {
     Object.assign(conductor.longWork ??= {}, { jobsAt: 0, keepAt: 0, wakeAt: 0 });
     const started = performance.now(); tick(); full.push(performance.now() - started);
     await sleep(50);
