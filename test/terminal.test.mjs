@@ -227,7 +227,7 @@ async function openTask(v, pattern) {
 
 test('a message that starts with ! runs in a shell: in a session it joins the chat, elsewhere its output opens; /stop ends one', async t => {
   const p = setup(t), leadRan = () => fs.readFileSync(p.calls, 'utf8').trim().split('\n').some(line => JSON.parse(line).args.includes('-p'));
-  liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+  const { worktree } = liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
   const v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
   const saved = () => { try { return fs.readFileSync(path.join(taskDir(p.repo, '4'), 'shell.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
   await openTask(v, /Trim coupon codes/);
@@ -238,7 +238,12 @@ test('a message that starts with ! runs in a shell: in a session it joins the ch
   v.output.columns = 80; v.output.emit('resize'); await until(() => v.current.screen.width === 80 && panels.keys.getText().trim() === 'ctrl+t Task  @name ask a bot  / commands  /model choose the model', 'back to 80 columns');
   // The label says where a command will run, as soon as the text starts with !.
   panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box');
-  v.input.write('!'); await until(() => / Run in .+ · Enter runs it /.test(panels.ask._label.getText()), 'the label names the folder');
+  v.input.write('!'); await until(() => / Run in .+ /.test(panels.ask._label.getText()), 'the label names the folder');
+  // Beside the list at 80 columns the label stays on its one row, the folder by its end (the
+  // session's worktree), and what is typed shows under it: a second row lay over the text.
+  const label = panels.ask._label.getText(); v.current.screen.render();
+  assert.ok(columns(label) <= panels.ask.width - 4 && label.trimEnd().endsWith(worktree.slice(-12)), label);
+  assert.equal(screenRows(v)[panels.ask.atop + 1].slice(panels.ask.aleft, panels.ask.aleft + 4), '│ ! ', screenRows(v).slice(panels.ask.atop, panels.ask.atop + 2).join('\n'));
   v.input.write('\x7f'); await until(() => /^ Message Opus $/.test(panels.ask._label.getText()), 'the label returns');
   // In an open session the command and its output sit in the chat. Nothing goes to the lead.
   await send(v, "!printf 'one\\ntwo\\n'; pwd; exit 3");
@@ -2714,6 +2719,11 @@ test('slash commands filter as typed and Tab completes without calling a model',
   await until(() => !palette.hidden, 'filtered command menu');
   assert.deepEqual(offered(), ['/agent Add an agent to this session, change one, or take one out', '/agents Show who is in this session']);
   assert.equal(palette.height, 4);
+  // The list lies edge to edge over the panes under it: its sides are theirs, so no side or
+  // corner of a pane shows beside it.
+  v.current.screen.render(); const W = v.current.screen.width, drawn = screenRows(v).slice(palette.atop, palette.atop + palette.height);
+  assert.deepEqual([palette.aleft, palette.width], [0, W]);
+  drawn.forEach((row, index) => assert.match(row, index === 0 ? /^┌.*┐$/ : index === drawn.length - 1 ? /^└.*┘$/ : /^│[^│┘].*[^│┘]│$/, drawn.join('\n')));
   const frames = [{ title: 'Type / to discover and filter commands', text: v.frame() }];
   v.input.write('\t'); await until(() => v.current.panels.ask.getValue() === '/agent ', 'Tab completion');
   // After the name, the list offers the next word; Esc closes it and Enter runs what is typed.
@@ -4658,6 +4668,45 @@ test("r in a schedule's run's Schedule tab runs the next one, which the list and
   const conductor = new Conductor({ tickMs: 20 }).start(); resources(t).views.push(() => conductor.stop());
   await until(() => v.current.session === '2' && /◷ Check the build/.test(cursor(v)), 'its session, once it starts');
   assert.equal(readTask(repo, '2').scheduleId, schedule.id);
+});
+
+// A one-time schedule that has run has no next run to resume: its Schedule tab offered p resume,
+// and p only said it could not. The key bar offers no p, Enter on its Runs row picks a new time
+// (which runs it again), and p says that too.
+test("a one-time schedule that has run offers no resume: Enter on its Runs row picks a new time, and p says how", async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const before = new Date(Date.now() - 3600000), schedule = saveSchedule({ root: p.root, goal: 'Check one', when: parseWhen('in 1m', before) }, before);
+  // It ran: its timer turned it off (runDue in lib/schedules.mjs).
+  const file = path.join(personalDirectory(), 'schedules.json'), kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(kept.schedules.find(row => row.id === schedule.id), { enabled: false, nextRunAt: null, runs: 1, lastRunAt: new Date(before.getTime() + 60000).toISOString() });
+  fs.writeFileSync(file, JSON.stringify(kept));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check one', state: 'answered' });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels;
+  const tab = () => panels.scheduleList.items.map(item => item.getText().trimEnd().replace(/ {2,}/g, '  '));
+  await selectRow(v, /✓ ◷ Check one/);
+  v.input.write('t'); await until(() => v.current.sessionView === 'schedule' && v.current.screen.focused === panels.scheduleList, 't, its Schedule tab');
+  assert.deepEqual([tab()[1], tab()[3]], ['Next run  none, it has run', 'Runs  no more']);
+  await until(() => /enter change when {2}r run now {2}x delete/.test(panels.keys.getText()), 'its keys, with no p');
+  v.input.write('p'); await until(() => /That one-time run has passed\. Change When to run it again, or delete it\./.test(panels.status.getText().replace(/\s+/g, ' ')), 'p says how to run it again');
+  assert.equal(listSchedules().find(row => row.id === schedule.id).enabled, false);
+  panels.scheduleList.select(3); await until(() => /^enter change when {2}r run now {2}x delete/.test(panels.keys.getText().trim()), 'Enter on Runs picks a new time');
+  v.input.write('\r'); await until(() => modal(v, 'When'), 'the times');
+});
+
+// The owner's open item: Kanban cards were cut. At 120 columns a card that waits for his check
+// cut its title to fit check it beside it, so cards whose titles start alike read the same
+// ("Seeded session…  check it"). Those give check it up and show their titles; one whose cut
+// title is its own keeps it.
+test('on the Kanban, cards whose titles cut for check it would read the same show their titles instead', async t => {
+  const p = setup(t);
+  for (const [id, goal] of [['1', 'Seeded session 1: check the coupon rules'], ['2', 'Seeded session 2: check the coupon rules'], ['3', 'Fix the login page redirect loop']]) liveTask(p.root, { id, goal, state: 'answered' });
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels;
+  v.output.columns = 120; v.output.rows = 40; v.output.emit('resize'); await until(() => v.current.screen.width === 120, '120 columns');
+  await send(v, '/kanban');
+  const cards = () => panels.kanbanLists[2].items.map(item => item.getText().trimEnd()).sort();
+  await until(() => v.current.view === 'kanban' && cards().length === 3, 'the three under Needs you');
+  assert.deepEqual(cards(), ['Fix the login…  check it', 'Seeded session 1: check…', 'Seeded session 2: check…']);
 });
 
 // The owner on 2026-11-15: a session whose Task had no artifact had no Artifacts tab, so nothing
