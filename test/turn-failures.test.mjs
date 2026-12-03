@@ -11,6 +11,7 @@ import { ProjectController, registerProject } from '../lib/projects.mjs';
 import { projectFolder, pendingRequests, updateRequest } from '../lib/workspace.mjs';
 import { readTask, saveTask, taskDir } from '../lib/state.mjs';
 import { createConversation, runConversation, runPlan } from '../lib/runner.mjs';
+import { destination, NO_ORIGIN } from '../lib/publish.mjs';
 import { stopLine } from '../lib/stop-line.mjs';
 
 // Why a turn or a step could not go on, as the owner reads it: a branch another folder has
@@ -59,4 +60,11 @@ test("a program's refusal keeps what it said: git's own reason follows 'git coul
   assert.doesNotMatch(errorSaid({ message: 'git could not finish.', details: { reason: "fatal: unable to access 'https://someone:hunter2@example.invalid/x.git/'\nnext line" } }), /hunter2|someone|\n/);
   assert.equal(errorSaid({ message: 'The task changed after its commit.', details: { reason: 'anything' } }), 'The task changed after its commit.');
   assert.equal(errorSaid(new Error('plain')), 'plain');
+});
+
+test('publishing a project with no origin remote says so and how to add one', t => {
+  const p = fixture(t);
+  assert.throws(() => destination(p.repo, { branch: 'feat/task-1' }), error => error.message === NO_ORIGIN);
+  git(p.root, ['remote', 'add', 'origin', '/somewhere/else.git']);
+  assert.throws(() => destination(p.repo, { branch: 'feat/task-1' }), /explicit GitHub origin only/);
 });
