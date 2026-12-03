@@ -77,6 +77,18 @@ test('/schedule reads the longest start that is a time, and the rest is the mess
   assert.throws(() => splitWhen('today 9:00 report', now), /That time has passed/);
 });
 
+// A one-time run is at most a year away, and one in another year names it: "in 400d" was taken as
+// Jan 7 with no year, and "in 99999999d" showed JavaScript's own "Invalid time value".
+test('a one-time run more than a year away is refused in one line, and one in another year says the year', () => {
+  const now = at(9, 13, 30);
+  for (const text of ['in 99999999d', 'in 9999999999999999999999d', 'in 400d', 'in 9000h', 'in 600000m', '2028-01-07 6:50', '9999-12-31 9:00']) assert.throws(() => parseWhen(text, now), { message: 'Choose a time within a year.' }, text);
+  for (const text of ['in 99999999d hi there', 'in 5000000d far away', 'in 400d next year check']) assert.throws(() => splitWhen(text, now), { message: 'Choose a time within a year.' }, text);
+  assert.deepEqual([parseWhen('2027-01-05 9:00', now).label, parseWhen('in 365d', now).label, parseWhen('in 45d', now).label], ['once Tue Jan 5 2027 9:00', 'once Tue Nov 9 2027 13:30', 'once Thu Dec 24 13:30']);
+  // Its row in Sessions says when in at most six columns, the width the list gives it.
+  const rows = ['in 45d', 'in 200d', 'in 365d'].map(text => boardRows([], now.getTime(), { schedules: [{ id: text, root: '/p/shop', project: 'shop', goal: 'Check the build', enabled: true, nextRunAt: nextRun(parseWhen(text, now), now).toISOString(), createdAt: now.toISOString(), when: parseWhen(text, now) }] })[0]);
+  assert.deepEqual(rows.map(row => barCells(row, 30, now.getTime()).at(-1).text), [' in 45d', ' in 29w', ' in 52w']);
+});
+
 test('a schedule keeps its bots and branch and each run starts with them; an older schedule without them still runs', t => {
   const dir = home(t), p = project(t), start = () => true;
   // A schedule saved before bots and places were kept: no such fields in the file.

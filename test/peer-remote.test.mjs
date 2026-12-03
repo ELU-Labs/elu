@@ -48,6 +48,7 @@ import { PIECE } from '../lib/peer/pictures.mjs';
 import { savePeerPolicy } from '../lib/peer/settings.mjs';
 import { approveTask, currentTask, planFile, proposeTask, reportProgress } from '../lib/plan.mjs';
 import { slotsWith } from '../lib/peer/project-share.mjs';
+import { setBoardOff } from '../lib/peer/shares.mjs';
 
 // A connection as the daemon hands it to a method: admitted, on a build that has remote
 // sessions and shared projects unless said otherwise, recording what is sent to it.
@@ -1095,6 +1096,76 @@ test('a long session keeps its newest 4000 events there, and a computer that was
   assert.equal(seen().behind, false); assert.equal(seen().seq, 6101);
   assert.deepEqual(seen().entries.map(entry => entry.text), ['Plan the coupons', 'Planned.'], 'the rest of an answer whose start is gone is not shown as one');
   assert.equal(seen().steps.at(-1).text, 'step 6100');
+});
+
+// A long run of tool steps while this computer was away: its computer kept only its newest
+// events, and the entries said early in that run went with the older ones.
+test('a chat followed from my other computer while it was away through a long run there gets every entry said meanwhile, even the ones whose events its computer let go', async t => {
+  const { laptop, devbox, project, toHost, toViewer, hostCtx, viewCtx, viewer } = pair(t), at = n => new Date(Date.parse('2026-01-01T00:00:00Z') + n * 60000).toISOString();
+  const said = count => Array.from({ length: count }, (_, n) => n % 2 ? { at: at(n), from: '@lead', bot: 'lead', text: `Answer ${n + 1}` } : { at: at(n), text: `Message ${n + 1}`, to: '@lead' });
+  const all = count => said(count).map(row => row.text);
+  withHome(devbox.home, () => { chat(project.root, 1, { goal: 'Message 1', messages: said(100) }); relist(); });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions[0];
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id)), texts = () => seen().entries.map(entry => entry.text);
+  let clock = Date.now();
+  const look = () => withHome(devbox.home, () => hostTick(hostCtx, clock += 1000));
+  const flow = async () => {
+    const from = toHost.sent.length; look();
+    for (const [method, params] of toHost.sent.slice(from).filter(([method]) => method === 'elu.remote.events')) withHome(laptop.home, () => viewer[method](params, connection(devbox.identity.key)));
+    for (let n = 0; n < 60 && (seen().behind || seen().refill); n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
+  };
+  await flow();
+  assert.deepEqual(texts(), all(100).slice(-80));
+  // The laptop goes offline. On the devbox the session says 60 more, works through a long run
+  // of tool steps, and says 20 more: its log keeps only its newest 4000 events.
+  const say = count => withHome(devbox.home, () => { const repo = repository(project.root), task = readTask(repo, '1'); task.messages = said(count); saveTask(repo, task); });
+  say(160); look();
+  withHome(devbox.home, () => {
+    const folder = path.join(process.env.XDG_CONFIG_HOME, 'elu-code', 'peer', 'remote', 'host'), file = path.join(folder, `${item.id}.json`), row = JSON.parse(fs.readFileSync(file, 'utf8')), lines = [];
+    for (let seq = row.seq + 1; seq <= row.seq + 6100; seq++) lines.push(JSON.stringify({ seq, at: new Date().toISOString(), type: 'step', text: `step ${seq}` }));
+    fs.appendFileSync(path.join(folder, `${item.id}.jsonl`), `${lines.join('\n')}\n`); fs.writeFileSync(file, JSON.stringify({ ...row, seq: row.seq + 6100 }));
+  });
+  say(180); look();
+  const logged = withHome(devbox.home, () => fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'elu-code', 'peer', 'remote', 'host', `${item.id}.jsonl`), 'utf8'));
+  assert.ok(!logged.includes('"Answer 102"') && logged.includes('"Answer 162"'), 'the events of the entries said early in the run are gone there');
+  // Back online: it catches up from the oldest event kept, and the entries it never had come too, each in its place.
+  withHome(laptop.home, () => remoteConnected(viewCtx, toViewer));
+  for (let n = 0; n < 60 && seen().behind; n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
+  await flow();
+  assert.deepEqual(texts(), all(180).slice(20), 'no entry is missing between the oldest held and the newest');
+  assert.deepEqual(seen().entries.map(entry => entry.n), Array.from({ length: 160 }, (_, index) => 21 + index));
+  assert.equal(seen().refill, undefined);
+  // The chat goes on as before: the viewer keeps its newest 200, the oldest let go first.
+  say(260); await flow();
+  assert.deepEqual(texts(), all(260).slice(-200));
+});
+
+// A list of many pages after the projects that computer shows changed (/share off and on there):
+// its first page says full, and so do the pages after it, so no session drops out of the list.
+test('a computer with more than a page of sessions is listed here whole again after the projects it shows change, every page of it', async t => {
+  const { laptop, devbox, project, toHost, viewCtx, host } = pair(t);
+  withHome(devbox.home, () => { for (let id = 1; id <= 150; id++) chat(project.root, id, { goal: `Session ${id}`, minutes: 150 - id }); relist(); });
+  let now = Date.now();
+  const tick = async () => { now += 4000; await withHome(laptop.home, () => listTick(viewCtx, now)); };
+  const listed = () => withHome(laptop.home, () => remoteMachines()[0]?.sessions?.length ?? 0);
+  await tick(); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => relist()); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); }); await tick();
+  assert.equal(listed(), 0);
+  withHome(devbox.home, () => { setBoardOff(project.root, false); relist(); }); await tick(); await tick();
+  assert.equal(listed(), 150, 'every session again, not only the first page');
+  withHome(devbox.home, () => relist()); await tick(); await tick();
+  assert.equal(listed(), 150);
+  // An ELU from before this asks for the pages after a full first one with its old cursor: they go full too.
+  const cursor = withHome(devbox.home, () => host['elu.remote.list']({ limit: 100 }, toHost)).cursor;
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); host['elu.remote.list']({ since: cursor, limit: 100 }, toHost); setBoardOff(project.root, false); relist(); });
+  const first = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, limit: 100 }, toHost));
+  const second = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, after: first.next, limit: 100 }, toHost));
+  assert.deepEqual([first.full, first.sessions.length, second.full, second.sessions.length, second.next], [true, 100, true, 50, null]);
 });
 
 test('a session started there by hand is watched from here: live, continued, stopped and answered as one started from here', async t => {
