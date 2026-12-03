@@ -36,7 +36,8 @@ function machine(t, { agy: agyConfig = {}, grok: grokConfig = undefined } = {}) 
   fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, 'utf8')), agy: agyConfig, grok: grokConfig }));
   const openers = path.join(root, 'openers'), opened = path.join(root, 'opened.log'); fs.mkdirSync(openers);
   for (const name of ['open', 'xdg-open']) fs.writeFileSync(path.join(openers, name), `#!/bin/sh\necho "$@" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 });
-  const env = { ...process.env, ...fake.env, PATH: `${fake.env.PATH}${path.delimiter}${openers}`, HOME: home };
+  // First on PATH, ahead of the computer's own, which the stand-in agy never runs.
+  const env = { ...process.env, ...fake.env, PATH: `${openers}${path.delimiter}${fake.env.PATH}`, HOME: home };
   environment(t, { XDG_CONFIG_HOME: fake.env.XDG_CONFIG_HOME });
   const row = async vendor => (await detect(home, env, { only: vendor }))[0];
   return { root, home, fake, env, row, opened: () => fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8').trim().split('\n') : [] };
