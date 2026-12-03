@@ -34,7 +34,9 @@ import { viewTask } from '../lib/projects.mjs';
 //   tick took one every 2 s, and with it a ps; the schedules' look takes one every 30 s). The
 //   share of a core it used is said, not held, as the peer daemon's.
 const WARM_READ_MS = 5, SAVE_BYTES = 4 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024, IDLE_WRITES = 4 * 1024;
-const IDLE_DRAWS_PER_TICK = 1 / 3, LSTATS_PER_SESSION = 5, IDLE_LOCKS_PER_MINUTE = 10;
+// The lstats a tick are counted with the timers' own (the schedules' look every 30 s reads each
+// session's folder): a look of every session's files each tick came to 12 a session.
+const IDLE_DRAWS_PER_TICK = 1 / 3, LSTATS_PER_SESSION = 7, IDLE_LOCKS_PER_MINUTE = 10;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
