@@ -393,6 +393,50 @@ test('Claude: every added account sees the owner\'s own MCP servers, kept in syn
   assert.equal(read(path.join(f.normal, '.claude.json')), his);
 });
 
+// The open app looks at the accounts every 5 s. Claude Code rewrites his .claude.json and each
+// account's own all the time while it runs, and each can be megabytes: a change to any one
+// file had the look read and parse his and every account's, on the window's thread (about
+// 50 ms at five files of 2 MB, 240 ms at 10 MB).
+test('a look at the accounts reads only what changed: his file when it did, an account\'s when it did, and his not at all with no account added', t => {
+  const dir = temp(t), normal = path.join(dir, 'claude-home'), his = path.join(normal, '.claude.json');
+  environment(t, { XDG_CONFIG_HOME: path.join(dir, 'config'), HOME: dir, CLAUDE_CONFIG_DIR: normal, CODEX_HOME: path.join(dir, 'codex-home') });
+  fs.mkdirSync(normal, { recursive: true });
+  // As Claude Code saves: a new file put in the old one's place.
+  const save = (file, value) => { fs.writeFileSync(`${file}.new`, JSON.stringify(value)); fs.renameSync(`${file}.new`, file); };
+  const owner = (servers, startups) => ({ oauthAccount: { emailAddress: 'first@example.com' }, mcpServers: servers, numStartups: startups });
+  save(his, owner({ notes: { command: 'true' } }, 1));
+  const real = fs.readFileSync, reads = []; let slots = [];
+  fs.readFileSync = function (file, ...rest) { if (String(file).endsWith('.claude.json')) reads.push(String(file)); return real.call(this, file, ...rest); };
+  t.after(() => { fs.readFileSync = real; });
+  const look = () => { reads.length = 0; assert.equal(logins.shareServersAll(), true); return reads.map(file => file === his ? 'his' : `account ${slots.findIndex(slot => file === path.join(slot.dir, '.claude.json'))}`); };
+  look();
+  save(his, owner({ notes: { command: 'true' } }, 2));
+  assert.deepEqual(look(), [], 'with no account added, nobody needs his servers');
+  slots = [0, 1, 2].map(n => { const slot = newLogin('claude'); save(path.join(slot.dir, '.claude.json'), { oauthAccount: { emailAddress: `account${n}@example.com` }, numStartups: 1 }); finishLogin('claude', slot.id); return slot; });
+  const servers = n => JSON.parse(real(path.join(slots[n].dir, '.claude.json'), 'utf8')).mcpServers;
+  look();
+  assert.deepEqual([0, 1, 2].map(servers), [0, 1, 2].map(() => ({ notes: { command: 'true' } })));
+  assert.deepEqual(look(), [], 'nothing changed, nothing read');
+  // Claude Code saves one account's file: that one is read, and his and the others are not.
+  save(path.join(slots[1].dir, '.claude.json'), { oauthAccount: { emailAddress: 'account1@example.com' }, mcpServers: { notes: { command: 'true' } }, numStartups: 2 });
+  assert.deepEqual(look(), ['account 1']);
+  // It saves his with the same servers: his is read, and no account.
+  save(his, owner({ notes: { command: 'true' } }, 3));
+  assert.deepEqual(look(), ['his']);
+  // He adds a server: every account gets it.
+  save(his, owner({ notes: { command: 'true' }, search: { command: 'true' } }, 3));
+  assert.deepEqual(look().sort(), ['account 0', 'account 1', 'account 2', 'his']);
+  assert.deepEqual([0, 1, 2].map(servers), [0, 1, 2].map(() => ({ notes: { command: 'true' }, search: { command: 'true' } })));
+  // An account's file held by Claude Code is looked at again the next time, and only it.
+  save(his, owner({ notes: { command: 'true' } }, 4));
+  const held = `${path.join(slots[2].dir, '.claude.json')}.lock`; fs.mkdirSync(held);
+  assert.equal(logins.shareServersAll(), false);
+  assert.ok(servers(2).search, 'not written under a lock Claude Code holds'); assert.ok(!servers(0).search);
+  fs.rmdirSync(held);
+  assert.deepEqual(look(), ['account 2']);
+  assert.deepEqual([0, 1, 2].map(servers), [0, 1, 2].map(() => ({ notes: { command: 'true' } })));
+});
+
 test('Codex: every added account sees the owner\'s MCP servers in his config.toml, even when he has none yet when the account is added', { timeout: 60000 }, async t => {
   const f = setup(t, 'codex', { loginAs: 'codex-second@example.com' });
   const config = path.join(f.codexHome, 'config.toml'); fs.rmSync(config);
