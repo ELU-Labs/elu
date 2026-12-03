@@ -6,13 +6,16 @@ import { temp } from './helpers.mjs';
 import { readTask, saveTask, taskDir } from '../lib/state.mjs';
 import { atomic } from '../lib/util.mjs';
 
-// A session's record is saved compact and in ASCII (lib/state.mjs recordText), so reading it
-// never decodes a two-byte string. Text in any script, emoji and a lone surrogate read back as
-// they were saved, through ELU's reader and through a plain JSON.parse, as an older ELU reads it.
+const record = (root, extra) => ({ id: '7', kind: 'conversation', base: null, branch: null, worktree: root, state: 'answered', runs: [], ...extra });
+
+// A session's record is saved compact and, when nearly all of it is ASCII, in ASCII (lib/state.mjs
+// recordText), so reading it never decodes a two-byte string. Text in any script, emoji, a line
+// separator and a lone surrogate read back as they were saved, through ELU's reader and through
+// a plain JSON.parse, as an older ELU reads it.
 test('a session record is saved compact and in ASCII, and reads back the same with any text in it', t => {
   const root = temp(t), repo = { root, state: path.join(root, 'state') };
-  const text = 'café — naïve → ✓ 日本語 Ελληνικά עברית 😀 \u2028 tab\t "quoted" back\\slash \ud800 end';
-  const task = { id: '7', kind: 'conversation', base: null, branch: null, worktree: root, goal: text, state: 'answered', runs: [{ role: 'lead', note: text }], messages: Array.from({ length: 3 }, (_, at) => ({ at, text: `${at} ${text}` })) };
+  const text = `café — naïve → ✓ 日本語 Ελληνικά עברית 😀 ${String.fromCharCode(0x2028)} tab\t "quoted" back\\slash \ud800 end`;
+  const task = record(root, { goal: text, runs: [{ role: 'lead', note: text }], messages: Array.from({ length: 200 }, (_, at) => ({ at, text: `${at} plain words of a long session, the most of what a record holds` })) });
   saveTask(repo, task);
   const file = path.join(taskDir(repo, '7'), 'task.json'), bytes = fs.readFileSync(file);
   assert.ok(bytes.every(byte => byte < 0x80), 'every byte of the saved record is ASCII');
@@ -20,13 +23,26 @@ test('a session record is saved compact and in ASCII, and reads back the same wi
   assert.ok(!saved.includes('\n  '), 'no indents');
   assert.ok(saved.endsWith('}\n'), 'one line, ended');
   assert.match(saved, /caf\\u00e9 \\u2014 na\\u00efve \\u2192 \\u2713 /);
-  assert.match(saved, /\\ud83d\\ude00/, 'an emoji is its two escaped halves');
+  assert.match(saved, /\\ud83d\\ude00 \\u2028 tab/, 'an emoji is its two escaped halves');
   assert.match(saved, /\\ud800 end/, 'a lone surrogate stays escaped');
   assert.deepEqual(JSON.parse(saved), task);
   const read = readTask(repo, '7');
   assert.equal(read.goal, text);
   assert.deepEqual(read.messages, task.messages);
   assert.deepEqual(read.runs, task.runs);
+});
+
+// A record held mostly in another script stays UTF-8, compact: escaped it would be about twice
+// the size and slower to save and to read. It reads back the same.
+test('a session record mostly in another script is saved compact as UTF-8, and reads back the same', t => {
+  const root = temp(t), repo = { root, state: path.join(root, 'state') };
+  const text = 'این پیام درباره کد است و باید خوانده شود. ', task = record(root, { goal: 'سلام', messages: Array.from({ length: 40 }, (_, at) => ({ at, text: text.repeat(3) })) });
+  saveTask(repo, task);
+  const saved = fs.readFileSync(path.join(taskDir(repo, '7'), 'task.json'), 'utf8');
+  assert.ok(saved.includes(text), 'the text as written, not escaped');
+  assert.ok(!saved.includes('\n  ') && saved.endsWith('}\n'), 'one line, no indents');
+  assert.deepEqual(JSON.parse(saved), task);
+  assert.deepEqual(readTask(repo, '7').messages, task.messages);
 });
 
 // A write that fails leaves nothing beside the file: on the devbox a full disk once left 633
