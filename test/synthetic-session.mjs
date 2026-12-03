@@ -169,7 +169,7 @@ export function shortSession(repo, id, { now = Date.now(), seed = Number(id) } =
     messages.push(k % 2 ? { at: at(k), text: say(k, 400 + Math.floor(random() * 1500)), whileWorking: true, lead: true, from: 'Opus 5.5', model: 'claude-opus-5-5' } : { at: at(k), text: say(k, 120) });
     if (k % 2) { const logFile = path.join(dir, `lead-${uuid(random)}.log`); writeLog(logFile, k, 'claude-opus-5-5', say, 800); runs.push({ role: 'lead', vendor: 'claude', logFile, code: 0, session: uuid(random), startedAt: at(k), at: at(k), costUsd: 0.3 }); }
   }
-  saveTask(repo, { id: String(id), kind: 'conversation', base: null, branch: null, worktree: repo.project ?? repo.root, goal: say(0, 60), state: 'answered', activeRole: null, createdAt: at(0), runs, sessions: {}, reviews: [], responses: [], messages });
+  saveTask(repo, { id: String(id), kind: 'conversation', base: null, branch: null, worktree: repo.project ?? repo.root, goal: `Look at part ${id} of the report`, state: 'answered', activeRole: null, createdAt: at(0), runs, sessions: {}, reviews: [], responses: [], messages });
 }
 
 // A project at root (a Git repository with a commit) with the long session and others more,
