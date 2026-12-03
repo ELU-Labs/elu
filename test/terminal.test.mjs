@@ -226,7 +226,7 @@ async function openTask(v, pattern) {
 
 test('a message that starts with ! runs in a shell: in a session it joins the chat, elsewhere its output opens; /stop ends one', async t => {
   const p = setup(t), leadRan = () => fs.readFileSync(p.calls, 'utf8').trim().split('\n').some(line => JSON.parse(line).args.includes('-p'));
-  liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+  const { worktree } = liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
   const v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
   const saved = () => { try { return fs.readFileSync(path.join(taskDir(p.repo, '4'), 'shell.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
   await openTask(v, /Trim coupon codes/);
@@ -237,7 +237,12 @@ test('a message that starts with ! runs in a shell: in a session it joins the ch
   v.output.columns = 80; v.output.emit('resize'); await until(() => v.current.screen.width === 80 && panels.keys.getText().trim() === 'ctrl+t Task  @name ask a bot  / commands  /model choose the model', 'back to 80 columns');
   // The label says where a command will run, as soon as the text starts with !.
   panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box');
-  v.input.write('!'); await until(() => / Run in .+ · Enter runs it /.test(panels.ask._label.getText()), 'the label names the folder');
+  v.input.write('!'); await until(() => / Run in .+ /.test(panels.ask._label.getText()), 'the label names the folder');
+  // Beside the list at 80 columns the label stays on its one row, the folder by its end (the
+  // session's worktree), and what is typed shows under it: a second row lay over the text.
+  const label = panels.ask._label.getText(); v.current.screen.render();
+  assert.ok(columns(label) <= panels.ask.width - 4 && label.trimEnd().endsWith(worktree.slice(-12)), label);
+  assert.equal(screenRows(v)[panels.ask.atop + 1].slice(panels.ask.aleft, panels.ask.aleft + 4), '│ ! ', screenRows(v).slice(panels.ask.atop, panels.ask.atop + 2).join('\n'));
   v.input.write('\x7f'); await until(() => /^ Message Opus $/.test(panels.ask._label.getText()), 'the label returns');
   // In an open session the command and its output sit in the chat. Nothing goes to the lead.
   await send(v, "!printf 'one\\ntwo\\n'; pwd; exit 3");
