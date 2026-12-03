@@ -1843,6 +1843,36 @@ for (const [cols, high] of [[80, 24], [140, 50]]) test(`at ${cols}x${high} every
   assert.deepEqual(peer.sent().filter(row => row.type === 'remoteClean'), [], 'nothing went to sara-box');
 });
 
+// A learning longer than the Saved to memory dialog is wrapped to it, not cut where the row
+// ends: every word of it shows, its rows after the first two columns in, at 80 and at 100
+// columns (the dialog is at most 88 wide), and again for the new width after a resize.
+for (const [cols, high] of [[80, 24], [100, 30]]) test(`at ${cols}x${high} a learning longer than the Saved to memory dialog shows whole, wrapped to it`, async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const long = 'Run node --test test/coupon.test.mjs before you call any change to src/coupon.mjs finished, and say so.';
+  const fake = fakeClis(p.parent, { mode: 'answer', learned: { add: [long, 'Use pnpm, not npm.'], remove: [] } }), previous = Object.fromEntries(['PATH', 'XDG_DATA_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
+  for (const key of Object.keys(previous)) process.env[key] = fake.env[key];
+  owned(t).files.push(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const repo = repository(p.root); registerProject(repo);
+  liveTask(p.root, { id: '4', goal: 'Tidy the logs', state: 'stopped', files: {} }); closeSession(repo, '4');
+  const v = await view(t, { repo, dashboard: true, peer: fakePeer({ items: [] }), columns: cols, rows: high }), title = 'Saved to memory';
+  await send(v, '/archived'); await until(() => v.panels.board.items.map(plainItem).some(row => /^\s*ARCHIVED 1\b/.test(row)), 'the archived group');
+  await send(v, '/archived clean'); await until(() => modal(v, 'Clean up'), 'the question');
+  v.input.write('\r'); await until(() => modal(v, title), 'the result', 20000);
+  const check = () => {
+    const rows = framed(v, title).map(row => row.replace(/┃$/, '')), end = rows.findIndex(row => row.trim() === 'OK'), saved = rows.slice(0, end).filter(row => row.trim());
+    const first = saved.findIndex(row => row.includes('Run node --test')), indent = row => row.length - row.trimStart().length;
+    assert.ok(first >= 0 && saved.length >= 3, saved.join('\n'));
+    // The learning reads whole, over the rows it was wrapped to, and the next one after it.
+    assert.equal(saved.slice(first, -1).map(row => row.trim()).join(' '), long, `at ${v.current.screen.width}:\n${saved.join('\n')}`);
+    assert.equal(saved.at(-1).trim(), 'Use pnpm, not npm.');
+    assert.ok(saved.slice(first + 1, -1).every(row => indent(row) === indent(saved[first]) + 2), `its other rows stand two columns in:\n${saved.join('\n')}`);
+  };
+  check();
+  // Made narrower and wider while it is open: wrapped again for each width.
+  for (const [columns, rows] of [[80, 24], [140, 40]]) { v.output.columns = columns; v.output.rows = rows; v.output.emit('resize'); await until(() => v.current.screen.width === columns, `${columns} columns`); check(); }
+  v.input.write('\r'); await until(() => !modal(v, title), 'closed');
+});
+
 // /archived clean on this computer where 8 of its 9 archived sessions were brought back while
 // the question was open: each is not deleted, and says why. At 80x24 those notes do not fit, so
 // they go on after what was saved, under the OK button's keys, and the hint says pgdn more only
