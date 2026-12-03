@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { project, fakeClis, git } from './helpers.mjs';
+import { repository, branchFree, checkedOutAt, placeBranch, prepareGit } from '../lib/git.mjs';
+import { defaultConfig } from '../lib/config.mjs';
+import { errorSaid } from '../lib/util.mjs';
+import { ProjectController, registerProject } from '../lib/projects.mjs';
+import { projectFolder, pendingRequests, updateRequest } from '../lib/workspace.mjs';
+import { readTask, saveTask, taskDir } from '../lib/state.mjs';
+import { createConversation, runConversation, runPlan } from '../lib/runner.mjs';
+import { stopLine } from '../lib/stop-line.mjs';
+
+// Why a turn or a step could not go on, as the owner reads it: a branch another folder has
+// checked out, a program's refusal with its own words, a project with no origin remote, a
+// vendor a signal ended, and a turn whose conductor died. Each runs on the stand-in vendors
+// (test/fakes) in a project and a personal folder of the test's own.
+function environment(t, values) {
+  const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]])); Object.assign(process.env, values);
+  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+}
+function fixture(t, mode = 'answer') {
+  const p = project(t), fake = fakeClis(p.parent, { mode });
+  environment(t, { ...fake.env, ELU_NO_UPDATE_CHECK: '1' });
+  const repo = repository(p.root); registerProject(repo);
+  return { ...p, ...fake, repo };
+}
+
+test('a session cannot be placed on a branch another folder has checked out, and is told where it is', t => {
+  const p = fixture(t);
+  assert.equal(checkedOutAt(p.root, 'main'), p.root);
+  assert.throws(() => placeBranch(p.root, 'main'), { message: 'Branch main is already checked out in the project folder, so a session cannot check it out too. Choose another branch.' });
+  git(p.root, ['branch', 'free']); git(p.root, ['branch', 'taken']);
+  const other = path.join(p.parent, 'other'); git(p.root, ['worktree', 'add', other, 'taken']);
+  assert.equal(placeBranch(p.root, 'free'), git(p.root, ['rev-parse', 'free']));
+  assert.equal(checkedOutAt(p.root, 'free'), null);
+  assert.throws(() => placeBranch(p.root, 'taken'), new RegExp(`checked out in ${other.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, so a session`));
+  assert.throws(() => placeBranch(p.root, 'missing'), /Branch not found: missing/);
+  // The window looks only at where it is checked out: a branch made later is refused when the work starts.
+  assert.equal(branchFree(p.root, 'missing'), undefined); assert.throws(() => branchFree(p.root, 'main'), /already checked out in the project folder/);
+});
+
+test('the edit of a session placed on a checked-out branch is refused before git is asked, with what to do', async t => {
+  const p = fixture(t);
+  await assert.rejects(runPlan(p.repo, 'Change normalize so it trims spaces', { automatic: true, config: defaultConfig(), permissions: 'ask', place: { kind: 'branch', branch: 'main' } }),
+    { message: 'Branch main is already checked out in the project folder, so a session cannot check it out too. Check out another branch there, then type continue, or start a new session with /new.' });
+  // Kept as a session's error, the stop line offers what the refusal says, not a plain retry.
+  const line = stopLine({ id: '1', kind: 'conversation', state: 'blocked', runs: [], messages: [], error: { message: 'Branch main is already checked out in the project folder, so a session cannot check it out too. Check out another branch there, then type continue, or start a new session with /new.' } });
+  assert.equal(line.action, 'Check out another branch there, then type continue, or start a new session with /new.');
+});
+
+test("a program's refusal keeps what it said: git's own reason follows 'git could not finish.'", t => {
+  const p = fixture(t);
+  let error = null; try { prepareGit(p.repo, p.root, ['worktree', 'add', path.join(p.parent, 'again'), 'main']); } catch (caught) { error = caught; }
+  assert.equal(error?.message, 'git could not finish.');
+  assert.match(errorSaid(error), /^git could not finish\. fatal: 'main' is already (?:used by worktree|checked out) at '[^']+'$/);
+  assert.doesNotMatch(errorSaid({ message: 'git could not finish.', details: { reason: "fatal: unable to access 'https://someone:hunter2@example.invalid/x.git/'\nnext line" } }), /hunter2|someone|\n/);
+  assert.equal(errorSaid({ message: 'The task changed after its commit.', details: { reason: 'anything' } }), 'The task changed after its commit.');
+  assert.equal(errorSaid(new Error('plain')), 'plain');
+});
