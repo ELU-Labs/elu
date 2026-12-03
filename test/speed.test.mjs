@@ -112,8 +112,8 @@ function child(w, mode, { warmMs, idleMs, ready = null }) {
     const home = path.join(w.folder, `home-${mode}`); fs.mkdirSync(home, { recursive: true });
     const env = { ...process.env, ...w.env, HOME: home, ELU_NO_COLOR: '1', ELU_NO_UPDATE_CHECK: '1', ELU_NO_GITHUB_PAIRING: '1', TERM: 'xterm-256color' };
     for (const key of ['ELU_SESSION', 'ELU_PROJECT', 'ELU_COMMAND_FOLDER', 'ELU_TURN', 'NODE_TEST_CONTEXT']) delete env[key];
-    // SPEED_PROFILE=<folder>: each process writes a CPU profile there, named by what it was.
-    const profile = process.env.SPEED_PROFILE ? ['--cpu-prof', `--cpu-prof-dir=${process.env.SPEED_PROFILE}`, `--cpu-prof-name=${mode}-${path.basename(w.folder)}.cpuprofile`] : [];
+    // SPEED_PROFILE=<folder>: each process writes its CPU profiles (one for each of its threads) in a folder there named by what it was.
+    const profile = process.env.SPEED_PROFILE ? ['--cpu-prof', `--cpu-prof-dir=${path.join(process.env.SPEED_PROFILE, `${mode}-${path.basename(w.folder)}`)}`] : [];
     const run = spawn(process.execPath, [...profile, CHILD, mode, w.root, BIG_ID, String(warmMs), String(idleMs)], { env, cwd: w.root, stdio: ['ignore', 'pipe', 'pipe'] });
     running.add(run);
     let out = '', err = '';
