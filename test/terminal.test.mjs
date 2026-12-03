@@ -2626,6 +2626,21 @@ test('with no project, Enter or + New session names this folder as a project fir
   assert.equal(v.current.screen.focused, panels.ask);
 });
 
+// With no project, Kanban says how to open one in a box that fits the line: at 80 columns the
+// line takes two rows and the box is one row taller, so "it." is not lost past its border.
+test('with no project, the Kanban box shows its whole line at 80 and at 120 columns', async t => {
+  const folder = temp({ after: close => resources(t).files.push(close) }), fake = fakeClis(folder), root = path.join(folder, 'start');
+  environment(t, { ...fake.env, ELU_NO_COLOR: '1' }); fs.mkdirSync(root);
+  const v = await view(t, { startDirectory: root }), panels = v.current.panels, line = 'Kanban shows one project. Open one in the Projects tab, or start elu inside it.';
+  panels.tabs[2].emit('press'); await until(() => !panels.kanbanOff.hidden, 'the Kanban box');
+  for (const [columns, rows, high] of [[80, 24, 4], [120, 30, 3]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && panels.kanbanOff.height === high, `the box ${high} rows high at ${columns}`);
+    const shown = v.frame().replace(/\x1b\[[\d;]*m/g, '').split('\n').slice(panels.kanbanOff.atop + 1, panels.kanbanOff.atop + high - 1).map(row => row.replace(/^│\s*|\s*│\s*$/g, ''));
+    assert.equal(shown.join(' '), line, `at ${columns}:\n${shown.join('\n')}`);
+  }
+});
+
 test('Tab cycles the areas and the command menu keeps focus in the message box', async t => {
   const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels;
   for (const [width, height] of [[80, 24], [160, 42]]) {
@@ -4786,6 +4801,27 @@ test("r in a schedule's run's Schedule tab runs the next one, which the list and
   const conductor = new Conductor({ tickMs: 20 }).start(); resources(t).views.push(() => conductor.stop());
   await until(() => v.current.session === '2' && /◷ Check the build/.test(cursor(v)), 'its session, once it starts');
   assert.equal(readTask(repo, '2').scheduleId, schedule.id);
+});
+
+// At 80 columns the pane beside the list is 50 wide. A schedule's run with changes, a Task and a
+// message that waits has five tabs over it, and the strip of their names stays inside the pane's
+// top border: the gaps close and Artifacts is shortened, so "1 waiting" shows whole (it was cut
+// to "1 wai" over the pane's corner). A click finds the tab whose name it is on, as drawn.
+test('at 80 columns the five tab names over a session fit its pane, and N waiting shows whole', async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const schedule = saveSchedule({ root: p.root, goal: 'Check the build', when: parseWhen('every 2h') });
+  const files = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`src/part${n + 1}.mjs`, `export const part = ${n + 1};\n`]));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check the build', state: 'answered', files });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  proposeTask(repo, '1', { title: 'Check the build', description: 'List what failed.', goal: 'Every failure is listed.', objectives: ['It lists them'], priority: 'low', severity: 'low' }); approvePlan(repo, '1');
+  saveRequest(p.root, 'Also check the docs', null, { priority: 0, attempts: 0, notBefore: null, state: 'waiting', continuationTaskId: '1', queuedAt: new Date().toISOString(), createdAt: new Date().toISOString() });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels, strip = panels.sessionTabs;
+  await selectRow(v, /◷ Check the build/);
+  await until(() => /^ Chat {2}Changes 12 {2}Art(?: •)? {2}Schedule {2}1 waiting $/.test(strip.getText()), `the five tabs: "${strip.getText()}"`);
+  assert.ok(strip.aleft + strip.width <= panels.chat.aleft + panels.chat.width - 2, `inside the pane's top border: ${strip.aleft}+${strip.width}, the pane ${panels.chat.aleft}+${panels.chat.width}`);
+  v.current.screen.render(); const top = v.current.screen.lines[strip.atop].map(cell => cell[1]).join('');
+  assert.match(top, /1 waiting ─*┐$/, top);
+  click(v, strip, strip.getText().indexOf('Art') - 1); await until(() => v.current.sessionView === 'artifacts', 'a click on Art');
 });
 
 // A one-time schedule that has run has no next run to resume: its Schedule tab offered p resume,
@@ -9997,6 +10033,45 @@ test('Agents in the header lists the session\'s agents, and opens one agent\'s t
   // At 80 columns every row still fits its pane.
   await sized(v, 80, 24); v.input.write('\x01'); await until(() => v.current.sessionView === 'agents' && shown().some(line => /Find the coupon/.test(line)), 'at 80 columns').catch(error => { throw new Error(`${error.message}: ${v.current.sessionView} ${panels.status.getText()} ${shown().join('\n')}`); });
   assert.ok(panels.agents.getText().split('\n').every(line => columns(line) <= panels.agents.width - 2), 'no row wraps');
+});
+
+// At 80 columns, with more agents than the pane shows: a click on the pane's border, under the
+// rows in view or over them beside the tab names, opens no agent out of view. A sub-agent named
+// after a long Task description keeps its model's tag on its thread's first line, and no line of
+// the thread is wider than the pane: the tag was cut to "so" and ran into the scrollbar.
+test('Agents: a click on the border opens no agent out of view, and a long name keeps its model on its thread\'s first line', { timeout: 30000 }, async t => {
+  const p = setup(t);
+  const { repo } = liveTask(p.root, { id: '3', goal: 'Uppercase coupon codes', state: 'ready', activeRole: null });
+  const long = 'Investigate why coupon codes typed in lower case are refused at checkout and fix the comparison';
+  const log = path.join(taskDir(repo, '3'), 'lead-1.jsonl'), at = new Date(Date.now() - 30 * 60000).toISOString(), said = (content, parent = null, model = 'claude-opus-5-5') => ({ type: 'assistant', message: { id: `msg_${Math.random().toString(36).slice(2)}`, model, content }, parent_tool_use_id: parent });
+  const records = [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }];
+  for (let n = 1; n <= 12; n++) {
+    const id = `toolu_${n}`, part = `Look at part ${n} of the checkout.`;
+    records.push(said([{ type: 'tool_use', id, name: 'Task', input: { description: n === 1 ? long : `Check part ${n}`, prompt: part } }]));
+    records.push({ type: 'user', message: { content: [{ type: 'text', text: part }] }, parent_tool_use_id: id });
+    records.push(said([{ type: 'text', text: `Part ${n} is fine.` }], id, 'claude-sonnet-5'));
+    records.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: `Part ${n} is fine.` }] }] }, parent_tool_use_id: null });
+  }
+  records.push({ type: 'result', subtype: 'success', total_cost_usd: 0.42, structured_output: { summary: 'Codes are upper case now.' } });
+  fs.writeFileSync(log, records.map(row => JSON.stringify(row)).join('\n') + '\n');
+  saveTask(repo, { ...readTask(repo, '3'), runs: [{ role: 'lead', vendor: 'claude', logFile: log, code: 0, startedAt: at, at, model: 'claude-opus-5-5', asked: 'opus', effort: 'high' }] });
+  const v = await view(t, { repo: p.repo, conductor: false }), panels = v.current.panels, agents = panels.agents;
+  const shown = () => agents.getText().split('\n').map(line => line.replace(/┃\s*$/, '').trimEnd()), opened = () => /esc agents/.test(panels.keys.getText());
+  await openTask(v, /Uppercase coupon/);
+  v.input.write('\x01'); await until(() => v.current.sessionView === 'agents' && shown().some(line => /Check part 2/.test(line)), 'its agents');
+  assert.ok(!shown().some(line => /Check part 12/.test(line)), `more agents than show:\n${shown().join('\n')}`);
+  // The bottom border, under the last row in view.
+  click(v, agents, 10, agents.height - 1); await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok(!opened(), `no thread opened:\n${shown().join('\n')}`);
+  // Scrolled to the end: the top border, beside the tab names, over the first row in view.
+  v.input.write('\x1b[F'); await until(() => shown().some(line => /Check part 12/.test(line)), 'the last agent');
+  click(v, agents, agents.width - 2, 0); await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok(!opened(), `no thread opened:\n${shown().join('\n')}`);
+  // The sub-agent with the long name: its thread's first line ends with its model, and fits.
+  v.input.write('\x1b[H'); v.input.write('\x1b[B'); await until(() => /^ +▌└ Investigate/.test(shown().filter(line => line.trim())[2] ?? ''), 'the cursor on it');
+  v.input.write('\r'); await until(opened, 'its thread'); v.input.write('\x1b[H');
+  await until(() => /^ *← Investigate why coupon codes .*… {2}sonnet 5$/.test(shown()[0]), `its first line:\n${shown().join('\n')}`);
+  assert.ok(agents.getText().split('\n').every(line => columns(line) <= agents.width - 2), `no line is wider than the pane:\n${agents.getText()}`);
 });
 
 // A session whose Task waits for the owner's yes: its Task says so with the keys that answer it,
