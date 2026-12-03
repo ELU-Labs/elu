@@ -106,6 +106,14 @@ export function config(root, edit = (x) => x) {
   fs.writeFileSync(path.join(root, '.elu-code/config.yaml'), stringifyYaml(value));
   return value;
 }
+// The rows of a file the fake vendors append to while a test reads it (calls.jsonl,
+// inputs.jsonl), one JSON value a line. A fake's append first makes the file, empty, and then
+// writes its line, which a reader can find half written: a row is read once its newline is
+// there. [] while there is no file.
+export function writtenRows(file) {
+  let text; try { text = fs.readFileSync(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  return text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
 // The fake vendor CLIs from test/fakes/, one per registry vendor, installed in a bin folder
 // with this node as their shebang. fake.json beside them carries the test's mode and the
 // files they record to (calls.jsonl, inputs.jsonl); agy and grok are stubs that only exit 2.

@@ -2897,3 +2897,59 @@ test('a session at rest followed from my other computer is looked at again only 
   // A message of mine that waits to run in it (its project's waiting messages alone).
   next(() => enqueue(project.root, 'And the docs', { continuationTaskId: '1', priority: 0 }), event => event.type === 'waiting' && event.list.some(item => item.text === 'And the docs'), 'the message that waits is sent');
 });
+
+// 2026-12-03: a conductor up to 0.1.66 that found a turn left working after its run had ended
+// by itself kept that run as a stopped turn too (lib/conductor.mjs leftTurn): one run, in
+// task.runs and in task.stops. Both went to the computer that followed the session, under the
+// one key its log gives, and at each look the one undid the mark the other had left: every tick
+// sent the run again and wrote the row again, whole (13 KB a tick for each row of the long
+// session, 24 KB at five times its history). It is one run, the one that ended by itself.
+test('a run kept as a run and as a stopped turn goes to my other computer once, as it ended, and the looks after it send nothing and write no row', async t => {
+  const { team, laptop, devbox } = machines(t);
+  const project = withHome(devbox.home, () => { const project = registeredProject(t); saveTeamAccess(team.teamId, { root: project.root }); shareProjects(devbox.identity.key, laptop.identity.key); return project; });
+  withHome(laptop.home, () => { shareProjects(laptop.identity.key, devbox.identity.key); });
+  const toHost = connection(laptop.identity.key), hostCtx = context(devbox.identity, { [laptop.identity.key]: toHost });
+  const host = hostMethods(hostCtx);
+  const toViewer = connection(devbox.identity.key), viewCtx = context(laptop.identity, { [devbox.identity.key]: toViewer }), viewer = viewMethods(viewCtx);
+  toViewer.request = (method, params) => withHome(devbox.home, () => host[method](params, toHost));
+  const started = await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteStart', to: devbox.identity.key, text: 'Why do coupons fail?', permissions: 'ask' }));
+  const viewed = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === started.id));
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events').flatMap(([, params]) => params.items).flatMap(item => item.events);
+  let given = 0;
+  const tick = async () => {
+    withHome(devbox.home, () => hostTick(hostCtx));
+    const pushes = toHost.sent.filter(([method]) => method === 'elu.remote.events');
+    for (const [, params] of pushes.slice(given)) withHome(laptop.home, () => viewer['elu.remote.events'](params, toViewer));
+    given = pushes.length;
+    if (viewed().behind) await withHome(laptop.home, () => viewTick(viewCtx));
+  };
+  // Its turn answered, then ELU opened and found the turn still marked working: the run that
+  // ended is in task.runs, and the same log in task.stops with the time ELU opened.
+  const say = content => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [content] }, parent_tool_use_id: null });
+  const now = Date.now(), startedAt = new Date(now - 300000).toISOString(), ended = new Date(now - 240000).toISOString(), opened = new Date(now - 60000).toISOString();
+  const { rowFile } = withHome(devbox.home, () => {
+    const { repo } = liveTask(project.root, { id: '1', goal: 'Why do coupons fail?', state: 'stopped', activeRole: null });
+    const log = path.join(taskDir(repo, '1'), 'lead-1.log');
+    fs.writeFileSync(log, [say({ type: 'thinking', thinking: 'The codes should compare in upper case.' }), say({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }),
+      JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }), say({ type: 'text', text: 'They compare in upper case now.' }),
+      JSON.stringify({ type: 'result', subtype: 'success', structured_output: { outcome: 'done', summary: 'Codes compare in upper case now.' } })].join('\n') + '\n');
+    saveTask(repo, { ...readTask(repo, '1'), error: { message: 'ELU stopped before this response finished. Retry to continue.' },
+      runs: [{ role: 'lead', vendor: 'claude', logFile: log, code: 0, startedAt, at: ended }], stops: [{ role: 'lead', vendor: 'claude', logFile: log, startedAt, at: opened }] });
+    const [request] = pendingRequests(project.root); updateRequest(project.root, request.id, { state: 'running', taskId: '1' });
+    hostTick(hostCtx); removeRequest(project.root, request.id);
+    return { rowFile: peerFile('remote', 'host', `${started.id}.json`) };
+  });
+  await tick(); await tick();
+  const runs = () => events().filter(event => event.type === 'run');
+  assert.deepEqual(runs().map(({ at, stopped }) => ({ at, stopped })), [{ at: ended, stopped: undefined }], 'the run, once, as it ended');
+  assert.deepEqual(viewed().runs.map(({ at, stopped, steps }) => ({ at, stopped, steps: steps.length })), [{ at: ended, stopped: undefined, steps: 3 }], 'shown there once, as it ended');
+  // Nothing changes there: nothing is sent and the row is not written again.
+  const row = fs.statSync(rowFile).ino, sent = events().length;
+  for (let n = 0; n < 4; n++) await tick();
+  assert.equal(events().length, sent, 'nothing is sent');
+  assert.equal(fs.statSync(rowFile).ino, row, 'its row is not written');
+  // A computer there on ELU up to 0.1.66 sends it each way in turn: here it is what the last said.
+  const key = runs()[0].run;
+  withHome(laptop.home, () => viewer['elu.remote.events']({ items: [{ id: started.id, events: [{ seq: viewed().seq + 1, type: 'run', run: key, role: 'lead', startedAt, at: opened, count: 3, stopped: true }, { seq: viewed().seq + 2, type: 'run', run: key, role: 'lead', startedAt, at: ended, count: 3 }] }] }, toViewer));
+  assert.deepEqual(viewed().runs.map(({ at, stopped }) => ({ at, stopped })), [{ at: ended, stopped: undefined }]);
+});

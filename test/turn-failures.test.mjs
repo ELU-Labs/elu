@@ -113,6 +113,27 @@ test("a turn whose conductor died keeps its steps and the reply it finished, and
   assert.equal(readTask(controller.repo, task.id).interrupted, undefined);
 });
 
+// The runner saves a run as it ends, while its turn goes on: a conductor that dies then leaves
+// the turn working with that run's log. Up to 0.1.66 the next one kept the log as a stopped
+// turn too, so one run was in task.runs and in task.stops: the chat showed its steps twice, and
+// the computer that followed the session was sent it again on every look.
+test('a turn whose conductor died after its run had ended keeps that run once, and the next turn is still given what it said', t => {
+  const p = fixture(t);
+  const controller = new ProjectController(projectFolder(p.root));
+  const task = createConversation(controller.repo, controller.draftConfig, 'Walk me through the tests slowly');
+  const dead = Number(spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
+  const log = path.join(taskDir(controller.repo, task.id), 'lead-11111111-2222-4333-8444-555555555555.log'); fs.writeFileSync(log, finishedLog('11111111-2222-4333-8444-555555555555'));
+  const since = new Date(Date.now() - 60000).toISOString(), ended = new Date(Date.now() - 30000).toISOString();
+  const run = { role: 'lead', vendor: 'claude', logFile: log, code: 0, session: '11111111-2222-4333-8444-555555555555', startedAt: since, at: ended, costUsd: 0.01 };
+  saveTask(controller.repo, { ...readTask(controller.repo, task.id), state: 'running', runs: [run], activeRole: 'lead', activeLog: log, activeSince: since, activeVendor: 'claude', owner: { pid: dead, identity: 'not this process' } });
+  new Conductor().recover();
+  const saved = readTask(controller.repo, task.id);
+  assert.equal(saved.state, 'stopped'); assert.equal(saved.activeLog, null); assert.match(saved.error.message, /Retry to continue/);
+  assert.deepEqual(saved.runs.map(row => [row.logFile, row.at]), [[log, ended]], 'the run as it ended');
+  assert.equal(saved.stops, undefined, 'and not a stopped turn as well');
+  assert.deepEqual(saved.interrupted, { lead: { vendor: 'claude', log } }, 'the next turn is given what it said, as after any turn cut off');
+});
+
 test('a turn left with no log of its own is stopped as before, with nothing kept', t => {
   const p = fixture(t);
   const controller = new ProjectController(projectFolder(p.root));
