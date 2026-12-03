@@ -125,3 +125,9 @@ test("the owner's own computer's files wait with their session for his yes, and 
   assert.deepEqual(inboxes(p.project.root), [`${projectKey(p.project.root)}-${kept.id}`]);
   assert.equal(requestOf(kept.id).state, 'waiting');
 });
+
+test('/share and elu share on no team say so, and save nothing', async t => {
+  const home = newHome(t), { root } = withHome(home, () => { createIdentity({ name: 'ana' }); return registeredProject(t); });
+  await assert.rejects(withHome(home, () => peerCli(['share', root], {})), { message: 'No team yet. Create one with elu team create NAME, or join one with elu join CODE.' });
+  assert.deepEqual(withHome(home, () => shares()), []);
+});
