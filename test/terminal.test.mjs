@@ -4650,6 +4650,27 @@ test("r in a schedule's run's Schedule tab runs the next one, which the list and
   assert.equal(readTask(repo, '2').scheduleId, schedule.id);
 });
 
+// At 80 columns the pane beside the list is 50 wide. A schedule's run with changes, a Task and a
+// message that waits has five tabs over it, and the strip of their names stays inside the pane's
+// top border: the gaps close and Artifacts is shortened, so "1 waiting" shows whole (it was cut
+// to "1 wai" over the pane's corner). A click finds the tab whose name it is on, as drawn.
+test('at 80 columns the five tab names over a session fit its pane, and N waiting shows whole', async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const schedule = saveSchedule({ root: p.root, goal: 'Check the build', when: parseWhen('every 2h') });
+  const files = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`src/part${n + 1}.mjs`, `export const part = ${n + 1};\n`]));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check the build', state: 'answered', files });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  proposeTask(repo, '1', { title: 'Check the build', description: 'List what failed.', goal: 'Every failure is listed.', objectives: ['It lists them'], priority: 'low', severity: 'low' }); approvePlan(repo, '1');
+  saveRequest(p.root, 'Also check the docs', null, { priority: 0, attempts: 0, notBefore: null, state: 'waiting', continuationTaskId: '1', queuedAt: new Date().toISOString(), createdAt: new Date().toISOString() });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels, strip = panels.sessionTabs;
+  await selectRow(v, /◷ Check the build/);
+  await until(() => /^ Chat {2}Changes 12 {2}Art(?: •)? {2}Schedule {2}1 waiting $/.test(strip.getText()), `the five tabs: "${strip.getText()}"`);
+  assert.ok(strip.aleft + strip.width <= panels.chat.aleft + panels.chat.width - 2, `inside the pane's top border: ${strip.aleft}+${strip.width}, the pane ${panels.chat.aleft}+${panels.chat.width}`);
+  v.current.screen.render(); const top = v.current.screen.lines[strip.atop].map(cell => cell[1]).join('');
+  assert.match(top, /1 waiting ─*┐$/, top);
+  click(v, strip, strip.getText().indexOf('Art') - 1); await until(() => v.current.sessionView === 'artifacts', 'a click on Art');
+});
+
 // The owner on 2026-11-15: a session whose Task had no artifact had no Artifacts tab, so nothing
 // said where they go or how to add one. Every session with a Task has it; empty, it says how.
 test('a session whose Task has no artifact yet has an Artifacts tab that says how to add one, at 80 and at 160 columns', { timeout: 40000 }, async t => {
