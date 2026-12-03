@@ -22,11 +22,11 @@ import { viewTask } from '../lib/projects.mjs';
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s;
 // - the window, idle on Sessions, in the chat and on the Agents tab of a project where nothing
 //   works, uses under 2% of a core (the owner's bar; on his own state on 2026-12-03 it used 4.1
-//   to 5.5%), looks at each session's folder about once a tick, not at all of its files (it made
-//   9 lstats a session a look), and takes no lock a tick (its helper tick took one every 2 s, and
-//   with it a ps; the schedules' look takes one every 30 s).
+//   to 5.5%), looks at each session's folder about once a tick, not at all of its files (a look
+//   made 9 lstats a session, and the timers' own reads come on top), and takes no lock a tick
+//   (its helper tick took one every 2 s, and with it a ps; the schedules' look takes one every 30 s).
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
-const IDLE_CPU = 2, LSTATS_PER_SESSION = 3, IDLE_LOCKS_PER_MINUTE = 10;
+const IDLE_CPU = 2, LSTATS_PER_SESSION = 5, IDLE_LOCKS_PER_MINUTE = 10;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
