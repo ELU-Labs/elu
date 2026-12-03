@@ -101,8 +101,9 @@ export function syntheticSession(repo, id = BIG_ID, { scale = 1, logBytes = 1500
     else { fs.mkdirSync(path.dirname(logFile), { recursive: true }); writeLog(logFile, n, 'claude-opus-5-5', say, 400); }
     list.push({ role, vendor: 'claude', version: '2.1.330', versionStatus: 'ok', logFile, stderrFile: logFile.replace(/\.log$/, '.stderr'), code: 0, session: uuid(random), startedAt, at: ran,
       asked: 'claude-opus-5-5', model: 'claude-opus-5-5', effort: 'high', login: 'account-2', timedOut: false, outputLimit: false, stoppedBy: null, ...(lead ? { step: n % 3 ? 'edit' : 'plan', permissions: 'full' } : {}),
-      usage: { inputTokens: 1000 + Math.floor(random() * 90000), cachedInputTokens: Math.floor(random() * 400000), outputTokens: Math.floor(random() * 12000), reasoningTokens: Math.floor(random() * 4000) },
-      costUsd: Math.round(random() * 300) / 100, ...(n % 97 === 5 ? { again: 'The first reply could not be read: it ended before its result.', resumed: true } : {}) });
+      // Its own spend, as the runner keeps it with every run since 0.1.26.
+      tokens: { input: 1000 + Math.floor(random() * 90000), output: Math.floor(random() * 12000), cacheRead: Math.floor(random() * 400000), cacheWrite: Math.floor(random() * 40000) },
+      ownCost: true, costUsd: Math.round(random() * 300) / 100, sessionCostUsd: Math.round(random() * 3000) / 100, ...(n % 97 === 5 ? { again: 'The first reply could not be read: it ended before its result.', resumed: true } : {}) });
   }
   // Messages, in the mix of a session that bots review and keep going restarts: the bots' and
   // the model's long texts, ELU's one-line notes, and the owner's own messages now and then.
@@ -167,7 +168,7 @@ export function shortSession(repo, id, { now = Date.now(), seed = Number(id) } =
   const at = k => new Date(from + k * 120000).toISOString(), runs = [], messages = [];
   for (let k = 0; k < n; k++) {
     messages.push(k % 2 ? { at: at(k), text: say(k, 400 + Math.floor(random() * 1500)), whileWorking: true, lead: true, from: 'Opus 5.5', model: 'claude-opus-5-5' } : { at: at(k), text: say(k, 120) });
-    if (k % 2) { const logFile = path.join(dir, `lead-${uuid(random)}.log`); writeLog(logFile, k, 'claude-opus-5-5', say, 800); runs.push({ role: 'lead', vendor: 'claude', logFile, code: 0, session: uuid(random), startedAt: at(k), at: at(k), costUsd: 0.3 }); }
+    if (k % 2) { const logFile = path.join(dir, `lead-${uuid(random)}.log`); writeLog(logFile, k, 'claude-opus-5-5', say, 800); runs.push({ role: 'lead', vendor: 'claude', logFile, code: 0, session: uuid(random), startedAt: at(k), at: at(k), tokens: { input: 4000, output: 900, cacheRead: 30000, cacheWrite: 2000 }, ownCost: true, costUsd: 0.3 }); }
   }
   saveTask(repo, { id: String(id), kind: 'conversation', base: null, branch: null, worktree: repo.project ?? repo.root, goal: `Look at part ${id} of the report`, state: 'answered', activeRole: null, createdAt: at(0), runs, sessions: {}, reviews: [], responses: [], messages });
 }
