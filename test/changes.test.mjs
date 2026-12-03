@@ -5,7 +5,7 @@ import path from 'node:path';
 import blessed from 'blessed';
 import { project, git, command, keyLike } from './helpers.mjs';
 import { repository } from '../lib/git.mjs';
-import { saveTask } from '../lib/state.mjs';
+import { readTask, saveTask } from '../lib/state.mjs';
 import { CHANGES_PAGE, sessionWire, taskPatch } from '../lib/projects.mjs';
 import { buildChanges, sessionChanges } from '../lib/diff.mjs';
 import { changeCounts, changeRows, changeSummary, noteKey, notesMessage } from '../lib/changes.mjs';
@@ -193,6 +193,23 @@ test('taskPatch lists the tracked and the new files of a session', t => {
   // The link is named and never followed.
   assert.doesNotMatch(JSON.stringify(changes), /TOP-SECRET/);
   assert.equal(changeSummary(changes), 'Changes 7');
+});
+
+// The window asks for a session's changes every few seconds, for its tab's count: its record,
+// many megabytes in a long session, is read as the views hold it (viewTask), parsed again only
+// after it changes.
+test('taskPatch reads the session\'s record again only after it changes', t => {
+  const { repo, worktree } = session(t), real = fs.readFileSync, reads = [];
+  write(worktree, { 'src/coupon.mjs': 'export const normalize = (value) => value.trim();\n' });
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) { if (path.basename(String(file)) === 'task.json') reads.push(file); return real.call(this, file, ...rest); });
+  const first = taskPatch(repo, '1'), once = reads.length;
+  assert.equal(changeSummary(first), 'Changes 1');
+  assert.deepEqual(taskPatch(repo, '1'), first); assert.deepEqual(taskPatch(repo, '1', { pages: 2 }), first);
+  assert.equal(reads.length, once, 'an unchanged record is not read again');
+  saveTask(repo, { ...readTask(repo, '1'), goal: 'Normalize every coupon' });
+  const before = reads.length; write(worktree, { 'src/rows.mjs': 'export const rows = [];\n' });
+  assert.equal(changeSummary(taskPatch(repo, '1')), 'Changes 2');
+  assert.equal(reads.length, before + 1, 'a changed record is read again, once');
 });
 
 // No limit of ours on what the owner reads (owner rule): the Changes of a session here show
