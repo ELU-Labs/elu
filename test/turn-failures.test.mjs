@@ -68,3 +68,14 @@ test('publishing a project with no origin remote says so and how to add one', t 
   git(p.root, ['remote', 'add', 'origin', '/somewhere/else.git']);
   assert.throws(() => destination(p.repo, { branch: 'feat/task-1' }), /explicit GitHub origin only/);
 });
+
+test('a vendor a signal ended is said to have been ended by it, not by a line it printed before, and its run keeps the signal', async t => {
+  const p = fixture(t, 'killed');
+  const controller = new ProjectController(projectFolder(p.root));
+  const task = createConversation(controller.repo, controller.draftConfig, 'Slow walk through number two');
+  await assert.rejects(runConversation(controller.repo, readTask(controller.repo, task.id), 'Slow walk through number two', { owner: true }), { message: 'The model could not finish: its program was ended by SIGKILL, perhaps for lack of memory.' });
+  const saved = readTask(controller.repo, task.id);
+  assert.equal(saved.runs.at(-1).signal, 'SIGKILL'); assert.equal(saved.runs.at(-1).code, null);
+  assert.equal(saved.error.cause, 'signal'); assert.doesNotMatch(saved.error.message, /harmless/);
+  assert.equal(stopLine(saved).text, 'The model could not finish: its program was ended by SIGKILL, perhaps for lack of memory. Type continue to try again.');
+});
