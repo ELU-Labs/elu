@@ -27,7 +27,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const median = values => values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null;
 async function until(check, what, timeout = 120000) {
   const started = Date.now();
-  while (!check()) { if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${what}`); await sleep(20); }
+  while (!check()) { if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${typeof what === 'function' ? what() : what}`); await sleep(20); }
 }
 // Times every run of the callbacks a timer with one of these delays calls: a tick.
 function timeTicks(delays) {
@@ -65,8 +65,9 @@ if (mode === 'window') {
   await until(() => rendered, 'the first draw');
   // The long session, opened from Sessions.
   const rows = () => rendered.panels.board.items.map(item => item.getText());
-  await until(() => rendered.view === 'tasks' && rows().some(row => row.includes('Synthetic long session')), 'the long session in Sessions');
-  const board = rendered.panels.board; board.focus(); board.select(rows().findIndex(row => row.includes('Synthetic long session')));
+  const { BIG_TITLE } = await import('./synthetic-session.mjs'), named = row => row.includes(BIG_TITLE);
+  await until(() => rendered.view === 'tasks' && rows().some(named), () => `the long session in Sessions, not in ${JSON.stringify(rows().slice(0, 8))} (${rendered.view})`);
+  const board = rendered.panels.board; board.focus(); board.select(rows().findIndex(named));
   await until(() => rendered.screen.focused === board, 'its row');
   input.write('\r');
   await until(() => rendered.session === id, 'its chat');

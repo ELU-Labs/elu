@@ -33,6 +33,8 @@ import { CAP_CARRY_TEXT } from '../lib/turn-limits.mjs';
 export const REAL = Object.freeze({ messages: 4474, runs: 4314, leadRuns: 510, advisorRuns: 1966, reviews: 78, jobs: 2643, asides: 34, logs: 1116, pullRows: 380, sessions: 157 });
 export const BIG_ID = '113';
 export const BIG_GOAL = 'Synthetic long session';
+// Its approved Task's title, which the session goes by in the lists.
+export const BIG_TITLE = 'Make the report module fast';
 
 // The same words every time: a seeded generator, and slices of one long text cut from it.
 function seeded(seed) {
@@ -127,7 +129,7 @@ export function syntheticSession(repo, id = BIG_ID, { scale = 1, logBytes = 1500
     agentChanges: [{ at: at(10, messages), text: 'Moved to Opus 5.5.' }], reply: { outcome: 'done', summary: say(1, 300) } };
   saveTask(repo, task);
   // Its Task, approved, with keep going on: the conductor looks at it every 20 s.
-  proposeTask(repo, id, checkProposal({ title: 'Make the report module fast', description: say(2, 600), goal: say(3, 200), objectives: ['Reads each row once', 'Tests cover large files', 'Checks pass'], priority: 'high', severity: 'medium' }), { by: 'lead', startedBy: 'lead' });
+  proposeTask(repo, id, checkProposal({ title: BIG_TITLE, description: say(2, 600), goal: say(3, 200), objectives: ['Reads each row once', 'Tests cover large files', 'Checks pass'], priority: 'high', severity: 'medium' }), { by: 'lead', startedBy: 'lead' });
   fs.writeFileSync(keepGoingFile(repo, id), JSON.stringify({ on: true, chosenAt: new Date(from).toISOString(), flat: 0 }));
   // Its jobs: all ended and told, each a folder with its record, its end and its output.
   const jobFolder = jobsDir(repo, id);
