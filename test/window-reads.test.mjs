@@ -125,9 +125,14 @@ test('a Claude Code log that is still written is read on from where the last rea
   const done = logSpend(file, 'claude');
   assert.ok(done.result, 'the result is read'); assert.equal(done.tokens, undefined);
   assert.ok(read() < 256 * 1024);
-  // A log written again from its start is read from its start.
+  // A log written again from its start is read from its start, and so is a new log on the
+  // same path that is longer than the last read: its first line is another one.
   fs.writeFileSync(file, `${rows.slice(0, 3).join('\n')}\n`);
   assert.deepEqual(logSpend(file, 'claude').tokens, { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 });
+  const other = [JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-sonnet-5', session_id: 'another' }), ...rows.slice(1, 7)];
+  fs.writeFileSync(file, `${other.join('\n')}\n`);
+  const again = logSpend(file, 'claude');
+  assert.equal(again.model, 'claude-sonnet-5'); assert.deepEqual(again.tokens, { input: 3, output: 6, cacheRead: 0, cacheWrite: 0 });
 });
 
 test('a Codex log that is still written is read on from where the last read stopped', t => {
