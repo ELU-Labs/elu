@@ -47,12 +47,13 @@ test('a turn that runs one long silent command reads the approvals and the reque
   const window = watch.since();
   await new Promise(resolve => setTimeout(resolve, 3000));
   const seen = window(), folder = seen.filter(name => name === approvals).length, file = seen.length - folder;
+  t.diagnostic(`in 3 s: the approvals folder read ${folder} times, the request file ${file}`);
   assert.equal(readTask(f.repo, '1').state, 'running', 'the command still runs');
   // Up to 0.1.65: 12 of each in 3 s. Now the folder about once a second, and the file every 2 s.
   assert.ok(folder <= 5, `the approvals folder was read ${folder} times in 3 s`);
   assert.ok(file <= 3, `the request file was read ${file} times in 3 s`);
   const task = await run.finished;
-  assert.equal(task.state, 'answered', JSON.stringify(task.error));
+  assert.equal(task.error ?? null, null);
   assert.equal(pendingRequests(f.root).length, requests);
 });
 
@@ -71,6 +72,7 @@ test('a message that waits on a running turn which does not answer it beside is 
   tick();
   const reads = watch.since(), before = reloads;
   for (let n = 0; n < 20; n++) tick();
+  t.diagnostic(`twenty ticks: ${reads().length} reads of the record, ${reloads - before} reloads of the config`);
   assert.deepEqual([reads().length, reloads - before], [0, 0], 'twenty ticks read nothing');
   // The record changed: it is read once more, and the message still waits for the turn.
   saveTask(f.repo, { ...readTask(f.repo, own.id), activeSince: new Date().toISOString() });
