@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { temp } from './helpers.mjs';
 import { atomic } from '../lib/util.mjs';
+import { taskDir } from '../lib/state.mjs';
 import { notePulls, pullsFile, readPulls } from '../lib/pull-reviews.mjs';
 import { markStarted, planFile, sessionTasks } from '../lib/plan.mjs';
 import { keepGoingFile, keepsGoing, readKeepGoing, setKeepGoing } from '../lib/keep-going.mjs';
@@ -21,10 +22,12 @@ function environment(t, values) {
 }
 const half = file => { const text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.slice(0, Math.floor(text.length / 2))); return text.slice(0, Math.floor(text.length / 2)); };
 const setAside = file => fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(`${path.basename(file)}.`) && name.endsWith('.corrupt')).map(name => fs.readFileSync(path.join(path.dirname(file), name), 'utf8'));
+// A session's folder, which its records go in.
+const session = t => { const repo = { state: temp(t) }; fs.mkdirSync(taskDir(repo, '1'), { recursive: true }); return repo; };
 const pull = number => ({ url: `https://github.com/acme/shop/pull/${number}`, owner: 'acme', repo: 'shop', number });
 
 test('pulls.json: the next pull request found never writes over a cut short record, nor over one of a newer ELU', t => {
-  const repo = { state: temp(t) }, file = pullsFile(repo, '1');
+  const repo = session(t), file = pullsFile(repo, '1');
   notePulls(repo, '1', [pull(1), pull(2), pull(3)]);
   const cut = half(file);
   assert.equal(Object.keys(readPulls(repo, '1').pulls).length, 0, 'what cannot be read reads as none');
@@ -41,7 +44,7 @@ test('pulls.json: the next pull request found never writes over a cut short reco
 
 test('pulls.json: a record that cannot be opened now is not written at all, and reads as before once it can', t => {
   if (process.getuid?.() === 0) return t.skip('root reads every file');
-  const repo = { state: temp(t) }, file = pullsFile(repo, '1');
+  const repo = session(t), file = pullsFile(repo, '1');
   notePulls(repo, '1', [pull(1), pull(2)]);
   const before = fs.readFileSync(file, 'utf8');
   fs.chmodSync(file, 0o000); t.after(() => { try { fs.chmodSync(file, 0o600); } catch { /* Removed with its folder. */ } });
