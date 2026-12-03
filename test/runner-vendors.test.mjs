@@ -1015,7 +1015,6 @@ test('a reply that cannot be read starts the model again, and the second run say
   assert.equal(task.runs[1].resumed, undefined); assert.equal(f.calls().filter(call => call.args[0] === 'exec').at(-1).args.includes('resume'), false); assert.match(f.inputs().at(-1).input, /Task goal/);
   // A turn that ran a command ends with that reply: started again, the command would run twice.
   fs.writeFileSync(broken, unreadable);
-  const ran = await f.controller.ask('Run npm test.', null, { permissions: 'ask' }).finished;
+  await assert.rejects(f.controller.ask('Run npm test.', null, { permissions: 'ask' }).finished, /invalid outcome or summary/);
   assert.equal(f.calls().filter(call => call.args[0] === 'exec').length, 3, 'one launch, not started again');
-  assert.match(JSON.stringify(ran.error), /invalid outcome or summary/);
 });
