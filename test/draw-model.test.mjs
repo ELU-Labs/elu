@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { project, git } from './helpers.mjs';
 import { repository } from '../lib/git.mjs';
 import { conversationEntries, oneLook, projectSnapshot, viewTask } from '../lib/projects.mjs';
-import { saveTask, taskDir, taskPlace } from '../lib/state.mjs';
+import { readTask, saveTask, taskDir, taskPlace } from '../lib/state.mjs';
 import { lastActivity } from '../lib/kanban.mjs';
 import { personalDirectory } from '../lib/usage.mjs';
 import { jobsDir, sessionJobsNow, stopsFile } from '../lib/jobs.mjs';
@@ -102,7 +102,7 @@ test('a long session\'s chat is read once while nothing it is made from changes,
   const record = JSON.parse(fs.readFileSync(path.join(taskDir(p.repo, id), 'task.json'), 'utf8'));
   record.messages.push({ at: at(5004), text: 'And the totals.' }); saveTask(p.repo, record); same('after a new message in the record');
   // A turn at work that writes to the log of a run of the record: the chat reads that log as it grows.
-  const log = record.runs.find(run => run.role === 'lead').logFile;
+  const log = readTask(p.repo, id).runs.find(run => run.role === 'lead').logFile;
   Object.assign(record, { state: 'running', activeRole: 'lead', activeLog: log }); saveTask(p.repo, record); same('as a turn starts');
   fs.appendFileSync(log, `${JSON.stringify({ type: 'result', structured_output: { summary: 'Written while the turn works.' } })}\n`);
   assert.ok(same('as that log grows').some(entry => entry.text === 'Written while the turn works.'));
