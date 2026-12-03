@@ -48,6 +48,7 @@ import { PIECE } from '../lib/peer/pictures.mjs';
 import { savePeerPolicy } from '../lib/peer/settings.mjs';
 import { approveTask, currentTask, planFile, proposeTask, reportProgress } from '../lib/plan.mjs';
 import { slotsWith } from '../lib/peer/project-share.mjs';
+import { setBoardOff } from '../lib/peer/shares.mjs';
 
 // A connection as the daemon hands it to a method: admitted, on a build that has remote
 // sessions and shared projects unless said otherwise, recording what is sent to it.
@@ -1097,6 +1098,77 @@ test('a long session keeps its newest 4000 events there, and a computer that was
   assert.equal(seen().steps.at(-1).text, 'step 6100');
 });
 
+// A long run of tool steps while this computer was away: its computer kept only its newest
+// events, and the entries said early in that run went with the older ones.
+test('a chat followed from my other computer while it was away through a long run there gets every entry said meanwhile, even the ones whose events its computer let go', async t => {
+  const { laptop, devbox, project, toHost, toViewer, hostCtx, viewCtx, viewer } = pair(t), at = n => new Date(Date.parse('2026-01-01T00:00:00Z') + n * 60000).toISOString();
+  const said = count => Array.from({ length: count }, (_, n) => n % 2 ? { at: at(n), from: '@lead', bot: 'lead', text: `Answer ${n + 1}` } : { at: at(n), text: `Message ${n + 1}`, to: '@lead' });
+  const all = count => said(count).map(row => row.text);
+  withHome(devbox.home, () => { chat(project.root, 1, { goal: 'Message 1', messages: said(100) }); relist(); });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions[0];
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id)), texts = () => seen().entries.map(entry => entry.text);
+  let clock = Date.now();
+  const look = () => withHome(devbox.home, () => hostTick(hostCtx, clock += 1000));
+  const flow = async () => {
+    const from = toHost.sent.length; look();
+    for (const [method, params] of toHost.sent.slice(from).filter(([method]) => method === 'elu.remote.events')) withHome(laptop.home, () => viewer[method](params, connection(devbox.identity.key)));
+    for (let n = 0; n < 60 && (seen().behind || seen().refill); n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
+  };
+  await flow();
+  assert.deepEqual(texts(), all(100).slice(-80));
+  // The laptop goes offline. On the devbox the session says 60 more, works through a long run
+  // of tool steps, and says 20 more: its log keeps only its newest 4000 events.
+  const say = count => withHome(devbox.home, () => { const repo = repository(project.root), task = readTask(repo, '1'); task.messages = said(count); saveTask(repo, task); });
+  say(160); look();
+  withHome(devbox.home, () => {
+    const folder = path.join(process.env.XDG_CONFIG_HOME, 'elu-code', 'peer', 'remote', 'host'), file = path.join(folder, `${item.id}.json`), row = JSON.parse(fs.readFileSync(file, 'utf8')), lines = [];
+    for (let seq = row.seq + 1; seq <= row.seq + 6100; seq++) lines.push(JSON.stringify({ seq, at: new Date().toISOString(), type: 'step', text: `step ${seq}` }));
+    fs.appendFileSync(path.join(folder, `${item.id}.jsonl`), `${lines.join('\n')}\n`); fs.writeFileSync(file, JSON.stringify({ ...row, seq: row.seq + 6100 }));
+  });
+  say(180); look();
+  const logged = withHome(devbox.home, () => fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'elu-code', 'peer', 'remote', 'host', `${item.id}.jsonl`), 'utf8'));
+  assert.ok(!logged.includes('"Answer 102"') && logged.includes('"Answer 162"'), 'the events of the entries said early in the run are gone there');
+  // Back online: it catches up from the oldest event kept, and the entries it never had come too, each in its place.
+  // A reconnect marks no view behind on disk: each asks its computer once, on the next ticks (recheck).
+  withHome(laptop.home, () => remoteConnected(viewCtx, toViewer));
+  for (let n = 0; n < 60 && (seen().behind || viewCtx.recheck?.has(item.id)); n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
+  await flow();
+  assert.deepEqual(texts(), all(180).slice(20), 'no entry is missing between the oldest held and the newest');
+  assert.deepEqual(seen().entries.map(entry => entry.n), Array.from({ length: 160 }, (_, index) => 21 + index));
+  assert.equal(seen().refill, undefined);
+  // The chat goes on as before: the viewer keeps its newest 200, the oldest let go first.
+  say(260); await flow();
+  assert.deepEqual(texts(), all(260).slice(-200));
+});
+
+// A list of many pages after the projects that computer shows changed (/share off and on there):
+// its first page says full, and so do the pages after it, so no session drops out of the list.
+test('a computer with more than a page of sessions is listed here whole again after the projects it shows change, every page of it', async t => {
+  const { laptop, devbox, project, toHost, viewCtx, host } = pair(t);
+  withHome(devbox.home, () => { for (let id = 1; id <= 150; id++) chat(project.root, id, { goal: `Session ${id}`, minutes: 150 - id }); relist(); });
+  let now = Date.now();
+  const tick = async () => { now += 4000; await withHome(laptop.home, () => listTick(viewCtx, now)); };
+  const listed = () => withHome(laptop.home, () => remoteMachines()[0]?.sessions?.length ?? 0);
+  await tick(); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => relist()); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); }); await tick();
+  assert.equal(listed(), 0);
+  withHome(devbox.home, () => { setBoardOff(project.root, false); relist(); }); await tick(); await tick();
+  assert.equal(listed(), 150, 'every session again, not only the first page');
+  withHome(devbox.home, () => relist()); await tick(); await tick();
+  assert.equal(listed(), 150);
+  // An ELU from before this asks for the pages after a full first one with its old cursor: they go full too.
+  const cursor = withHome(devbox.home, () => host['elu.remote.list']({ limit: 100 }, toHost)).cursor;
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); host['elu.remote.list']({ since: cursor, limit: 100 }, toHost); setBoardOff(project.root, false); relist(); });
+  const first = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, limit: 100 }, toHost));
+  const second = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, after: first.next, limit: 100 }, toHost));
+  assert.deepEqual([first.full, first.sessions.length, second.full, second.sessions.length, second.next], [true, 100, true, 50, null]);
+});
+
 test('a session started there by hand is watched from here: live, continued, stopped and answered as one started from here', async t => {
   const { laptop, devbox, project, toHost, hostCtx, viewCtx, viewer } = pair(t);
   withHome(devbox.home, () => { chat(project.root, 1, { goal: 'Make coupons upper case', state: 'answered', messages: [{ at: new Date().toISOString(), text: 'Make coupons upper case' }, { at: new Date().toISOString(), from: 'Lead', text: 'Done: codes are upper case now.' }] }); relist(); });
@@ -1216,6 +1288,37 @@ test("a yes typed on my other computer answers the session that waits here, and 
   withHome(devbox.home, () => updateRequest(project.root, next.id, { state: 'running', taskId: '1', reason: 'Working.' }));
   look(62000);
   assert.deepEqual(seen().waiting, []);
+});
+
+// A message sent after a /model with words waits behind it for the turn to end (typedFront): my
+// other computer is told it starts when the running turn ends, not that the turn reads it.
+test('a message my other computer sent after a /model message there is said to start when the running turn ends', async t => {
+  const { laptop, devbox, project, toHost, hostCtx, viewCtx, viewer } = pair(t), at = new Date().toISOString();
+  withHome(devbox.home, () => { chat(project.root, 1, { goal: 'Invoice totals fix', state: 'running', activeInbox: true, messages: [{ at, text: 'Fix the totals' }] }); relist(); });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions[0];
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id));
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events');
+  let delivered = 0, clock = Date.now();
+  const look = () => {
+    withHome(devbox.home, () => hostTick(hostCtx, clock += 1000));
+    for (const [, params] of events().slice(delivered)) withHome(laptop.home, () => viewer['elu.remote.events'](params, connection(devbox.identity.key)));
+    delivered = events().length;
+  };
+  const send = text => withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteSend', id: item.id, to: devbox.identity.key, ref: item.ref, text }));
+  const queue = () => withHome(devbox.home, () => pendingRequests(project.root));
+  look(); await withHome(laptop.home, () => viewTick(viewCtx));
+  await send('Check the test file too');
+  const model = queue().find(row => row.goal === 'Check the test file too');
+  withHome(devbox.home, () => updateRequest(project.root, model.id, { model: { vendor: 'claude', model: 'sonnet' } }));
+  await pause(5); await send('And the README');
+  look();
+  assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['Check the test file too', 'end'], ['And the README', 'end']]);
+  // With the /model message gone, it is at the front, and the running turn reads it at its next step.
+  withHome(devbox.home, () => updateRequest(project.root, model.id, { state: 'running', taskId: '1' }));
+  look();
+  assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['And the README', 'step']]);
 });
 
 test("a teammate's session there is watched and answered from here by its place, with no watch first", async t => {
@@ -1511,6 +1614,8 @@ test('a session on my other computer that waits for my check is checked from her
   assert.deepEqual(await check(one, { look: true }), { title: 'Uppercase coupons', waits: true, goal: TASK.goal, objectives: [{ text: TASK.objectives[0], met: true, evidence: 'src/coupon.mjs returns value.toUpperCase()' }, { text: TASK.objectives[1], met: true, evidence: 'npm test: 1 passed' }], checklist: CHECKLIST });
   assert.deepEqual(await check(two, { look: true }), { title: 'Where is the export?', waits: true, goal: 'Where is the export?', objectives: null, checklist: [{ text: 'Replied', met: true, evidence: 'Its reply is in the chat.' }] });
   assert.deepEqual(await check(three, { look: true }), { title: 'Run the tests', waits: false, goal: 'Run the tests', objectives: null, checklist: [{ text: 'Working now', met: false, evidence: 'The model is working on it.' }] });
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Keep open, new goal: the Task takes it there, and its work goes on as my message.
   assert.deepEqual(await check(one, { answer: 'goal', text: 'Trim spaces too\nnormalize trims the code' }), { answer: 'goal', shown: 'Uppercase coupons' });
   withHome(devbox.home, () => {
@@ -2226,6 +2331,8 @@ test("Kanban of a project on my other computer is read there and changed there; 
   // and the check's Done moves it (elu.remote.check). Shift+← reopens it.
   await assert.rejects(act({ act: 'forward', key: session.key }), /Its check comes first: Shift\+→ on it shows its goal and objectives, then Done\./);
   withHome(devbox.home, () => assert.deepEqual(readBoard(repo).done, []));
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: session.ref, answer: 'done' })), { answer: 'done', shown: 'Fix the login redirect' });
   withHome(devbox.home, () => assert.deepEqual(readBoard(repo).done, ['1']));
   assert.deepEqual((await titles()).done, ['Fix the login redirect']);
@@ -2276,6 +2383,8 @@ test("a session moved to Done from my other computer waits for my check, exactly
   // The check from here is the check there.
   const view = withHome(devbox.home, () => checkView(repo, readTask(repo, '1')));
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: there.ref })), { title: view.title, ended: view.ended, first: view.first, checklist: view.checklist });
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Its Done, from here, does what the check's Done there does.
   assert.deepEqual(await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteCheck', to, ref: there.ref, answer: 'done' })), { answer: 'done', shown: 'Fix the login redirect' });
   withHome(devbox.home, () => answerCheck(repo, project.root, readTask(repo, '2'), 'done', ''));
@@ -2501,6 +2610,8 @@ test('a new goal of any length goes with my check to a session on my other compu
   const message = `Look again at the export. ${'Every word of this message matters to the export. '.repeat(120)}THE END`;
   assert.ok(message.length > 6000);
   const sentGoal = () => withHome(devbox.home, () => pendingRequests(project.root).filter(row => row.continuationTaskId === '2').at(-1)?.goal);
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   assert.deepEqual(await check(listed('Where is the export?'), { answer: 'goal', text: message }), { answer: 'goal', shown: 'Where is the export?' });
   assert.ok(sentGoal() === message, 'every character of it');
   assert.equal(toViewer.sent.filter(([method]) => method === 'elu.remote.check').at(-1)[1].text, message, 'in its request');
@@ -2539,6 +2650,8 @@ test('a new goal of any length with any number of objectives is taken by the Tas
   const goal = `Codes compare equal ${'whatever their case and wherever they are typed '.repeat(125)}THE END`;
   const objectives = Array.from({ length: 12 }, (_, n) => `Objective ${n + 1} holds: ${'the code compares in upper case and '.repeat(10)}done.`);
   assert.ok(goal.length > 6000 && objectives.every(text => text.length > 300));
+  // Only the owner's own computers answer a check there (needMine): the laptop is marked his on the devbox.
+  withHome(devbox.home, () => markMyComputer(laptop.identity.key, 'laptop'));
   // Taken whole there: the goal on its first line, an objective a line.
   assert.deepEqual(await check({ answer: 'goal', text: [goal, ...objectives].join('\n') }), { answer: 'goal', shown: 'Uppercase coupons' });
   const there = withHome(devbox.home, () => currentTask(repo, '1'));

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseWhen, splitWhen, nextRun, saveSchedule, changeSchedule, listSchedules, runDue, runScheduleNow, pauseSchedule, removeSchedule, installScheduler, uninstallScheduler, schedulerFiles } from '../lib/schedules.mjs';
+import { parseWhen, splitWhen, nextRun, saveSchedule, changeSchedule, listSchedules, runDue, runScheduleNow, pauseSchedule, pausable, removeSchedule, installScheduler, uninstallScheduler, schedulerFiles } from '../lib/schedules.mjs';
 import { boardRows, barCells } from '../lib/board.mjs';
 import { atomic, personalDirectory } from '../lib/util.mjs';
 import { saveBot, removeBot } from '../lib/bots.mjs';
@@ -75,6 +75,18 @@ test('/schedule reads the longest start that is a time, and the rest is the mess
   assert.throws(() => splitWhen('every 5m ping', now), /Choose every 15m to every 7d\./);
   assert.throws(() => splitWhen('daily triage', now), /Add a time, for example daily 9:00\./);
   assert.throws(() => splitWhen('today 9:00 report', now), /That time has passed/);
+});
+
+// A one-time run is at most a year away, and one in another year names it: "in 400d" was taken as
+// Jan 7 with no year, and "in 99999999d" showed JavaScript's own "Invalid time value".
+test('a one-time run more than a year away is refused in one line, and one in another year says the year', () => {
+  const now = at(9, 13, 30);
+  for (const text of ['in 99999999d', 'in 9999999999999999999999d', 'in 400d', 'in 9000h', 'in 600000m', '2028-01-07 6:50', '9999-12-31 9:00']) assert.throws(() => parseWhen(text, now), { message: 'Choose a time within a year.' }, text);
+  for (const text of ['in 99999999d hi there', 'in 5000000d far away', 'in 400d next year check']) assert.throws(() => splitWhen(text, now), { message: 'Choose a time within a year.' }, text);
+  assert.deepEqual([parseWhen('2027-01-05 9:00', now).label, parseWhen('in 365d', now).label, parseWhen('in 45d', now).label], ['once Tue Jan 5 2027 9:00', 'once Tue Nov 9 2027 13:30', 'once Thu Dec 24 13:30']);
+  // Its row in Sessions says when in at most six columns, the width the list gives it.
+  const rows = ['in 45d', 'in 200d', 'in 365d'].map(text => boardRows([], now.getTime(), { schedules: [{ id: text, root: '/p/shop', project: 'shop', goal: 'Check the build', enabled: true, nextRunAt: nextRun(parseWhen(text, now), now).toISOString(), createdAt: now.toISOString(), when: parseWhen(text, now) }] })[0]);
+  assert.deepEqual(rows.map(row => barCells(row, 30, now.getTime()).at(-1).text), [' in 45d', ' in 29w', ' in 52w']);
 });
 
 test('a schedule keeps its bots and branch and each run starts with them; an older schedule without them still runs', t => {
@@ -154,9 +166,10 @@ test('a one-time schedule turns off after it runs; pause, run now, and delete', 
   const once = saveSchedule({ root: p.root, goal: 'Release notes draft', when: parseWhen('tomorrow 15:00', at(9, 12)) }, at(9, 12));
   assert.equal(runDue(at(10, 15), { start }), 1);
   assert.equal(listSchedules()[0].enabled, false); assert.equal(listSchedules()[0].nextRunAt, null);
-  assert.throws(() => pauseSchedule(once.id, false, at(10, 16)), /has passed/);
+  assert.throws(() => pauseSchedule(once.id, false, at(10, 16)), { message: 'That one-time run has passed. Change When to run it again, or delete it.' });
+  assert.equal(pausable(listSchedules()[0], at(10, 16)), false, 'p has nothing to do');
   const daily = saveSchedule({ root: p.root, goal: 'Triage new issues', when: parseWhen('weekdays 9:00', at(10, 16)) }, at(10, 16));
-  pauseSchedule(daily.id, true);
+  pauseSchedule(daily.id, true); assert.equal(pausable(listSchedules().find(row => row.id === daily.id), at(10, 16)), true, 'a paused one resumes');
   assert.equal(runDue(at(11, 9), { start }), 0, 'paused');
   assert.equal(Date.parse(pauseSchedule(daily.id, false, at(11, 10)).nextRunAt), at(12, 9).getTime());
   // The one-time run is still pending, so only the daily schedule can run now.

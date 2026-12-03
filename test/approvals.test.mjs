@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TOO_LONG, WHOLE_LIMIT, approvalsDir, approvalSummary, requestApproval, answerApproval, awaitDecision, pendingApprovals, readApprovalLog } from '../lib/approvals.mjs';
 
@@ -122,6 +123,22 @@ test('a wait that passes is a timeout, an abort stops it, and dead or expired re
   requestApproval({ id: 'big', tool: 'Bash', input: { command: 'x'.repeat(10000) } });
   const record = JSON.parse(fs.readFileSync(path.join(approvalsDir(), 'big.json'), 'utf8'));
   assert.equal(record.input.clipped, true); assert.equal(record.input.text.length, 4096); assert.equal(record.summary.length, 200);
+});
+
+test('a long wait leaves no abort listeners on a signal that outlives it', async t => {
+  home(t);
+  // The turn's signal lasts the whole turn: each poll used to add a listener and leave it there.
+  const controller = new AbortController(), signal = AbortSignal.any([controller.signal]);
+  requestApproval({ id: 'slow', tool: 'Edit', input: { file_path: '/x' }, waitSeconds: 2 });
+  const wait = awaitDecision('slow', { waitSeconds: 2, signal });
+  await sleep(1500);
+  assert.ok(getEventListeners(signal, 'abort').length <= 1, `listeners while waiting: ${getEventListeners(signal, 'abort').length}`);
+  assert.equal(await wait, 'timeout');
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  requestApproval({ id: 'answered', tool: 'Edit', input: { file_path: '/x' }, waitSeconds: 5 });
+  setTimeout(() => answerApproval('answered', 'allow'), 700);
+  assert.equal(await awaitDecision('answered', { waitSeconds: 5, signal }), 'allow');
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
 });
 
 test("a run's approval log is read leniently and clipped", t => {
