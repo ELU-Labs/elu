@@ -220,6 +220,10 @@ test('the Usage tab names the active account per vendor, lists the others, and h
   assert.match(details, /owner@example.invalid · Max 20x · default_claude_max_20x\nReported \d\d:\d\d\n\nwk █░░░░░░░ {3}12% {2}resets /); assert.doesNotMatch(details, /5h|not reported/); assert.match(details, /Other accounts\nold@example.invalid · Pro · first seen/);
   // The keys are the list's: in the dialog Enter closes it.
   assert.doesNotMatch(details, /enter|x forget|a add/);
+  // A reading from another day says the day, so it does not pass for today's.
+  const dayAt = new Date(now), twoDays = new Date(dayAt.getFullYear(), dayAt.getMonth(), dayAt.getDate() - 2, 14, 2);
+  const older = { ...claude, usage: { ...claude.usage, observedAt: twoDays.toISOString() } };
+  assert.ok(usageDetailLines(older, dayAt).includes(`Reported ${twoDays.toLocaleString('en-US', { month: 'short', day: 'numeric' })} 14:02`), usageDetailLines(older, dayAt).join('\n'));
   assert.deepEqual(usageDetailLines(grok), ['Not installed.']); assert.deepEqual(usageDetailLines(agy), ['Not signed in for ELU. s signs it in.']);
   // Before a session on Claude Code has reported a window, or once every window it reported
   // has reset, the Claude block and its details say when usage shows, and the summary that
