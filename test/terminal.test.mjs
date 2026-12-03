@@ -3108,6 +3108,23 @@ test("a standup answered while the model waits leaves its question where it was,
   assert.ok(chat.indexOf('is waiting for you') < chat.indexOf('Which format?') && chat.indexOf('Which format?') < chat.indexOf('You ask: standup'), 'the question stays above the standup');
 });
 
+// He answers the model's question with the number of a choice. The question and its choices stay
+// in the chat under the reply that asked them, so "2" still says what it chose.
+test("a model's question and its numbered choices stay in the chat once he answers", async t => {
+  const p = setup(t, 'question'), v = await view(t, { repo: p.repo }), chat = () => v.current.panels.chat.getText().replace(/[┃\s]+/g, ' ');
+  await send(v, 'Which format do you suggest');
+  await until(() => projectSnapshot(p.repo).tasks[0]?.state === 'needs_input', 'lead question');
+  await until(() => /is waiting for you[^]*Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase/.test(chat()), 'the question and its choices');
+  await send(v, '2');
+  await until(() => !['needs_input', 'running', 'preparing'].includes(projectSnapshot(p.repo).tasks[0]?.state) && /You[^]* 2 /.test(chat()), 'the answer went', 15000);
+  const kept = /Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase [^]*You [^]*? 2 /;
+  await until(() => kept.test(chat()), 'the question kept above his answer').catch(() => {}); assert.match(chat(), kept);
+  assert.doesNotMatch(chat(), /is waiting for you/);
+  assert.equal(chat().split('Which format?').length, 2, 'once');
+  const asked = conversationEntries(p.repo, readTask(p.repo, projectSnapshot(p.repo).tasks[0].id), { all: true }).find(entry => entry.question);
+  assert.deepEqual([asked?.question, asked?.choices], ['Which format?', ['Uppercase', 'Lowercase']]);
+});
+
 test('stopping an owned task records stopped state and closes its process group', async t => {
   const p = setup(t, 'slow'), controller = new ProjectController(p.repo);
   const plan = await controller.plan('Wait for my next instruction');
