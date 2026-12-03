@@ -97,8 +97,8 @@ export function syntheticSession(repo, id = BIG_ID, { scale = 1, logBytes = 1500
     }
     if (lead || path.dirname(logFile) === dir) { writeLog(logFile, n, 'claude-opus-5-5', say, logBytes); logs++; }
     else { fs.mkdirSync(path.dirname(logFile), { recursive: true }); writeLog(logFile, n, 'claude-opus-5-5', say, 400); }
-    list.push({ role, vendor: 'claude', version: '2.1.330', versionStatus: 'ok', logFile, code: 0, session: uuid(random), startedAt, at: ran,
-      asked: 'claude-opus-5-5', ...(lead ? { step: n % 3 ? 'edit' : 'plan', permissions: 'full' } : {}),
+    list.push({ role, vendor: 'claude', version: '2.1.330', versionStatus: 'ok', logFile, stderrFile: logFile.replace(/\.log$/, '.stderr'), code: 0, session: uuid(random), startedAt, at: ran,
+      asked: 'claude-opus-5-5', model: 'claude-opus-5-5', effort: 'high', login: 'account-2', timedOut: false, outputLimit: false, stoppedBy: null, ...(lead ? { step: n % 3 ? 'edit' : 'plan', permissions: 'full' } : {}),
       usage: { inputTokens: 1000 + Math.floor(random() * 90000), cachedInputTokens: Math.floor(random() * 400000), outputTokens: Math.floor(random() * 12000), reasoningTokens: Math.floor(random() * 4000) },
       costUsd: Math.round(random() * 300) / 100, ...(n % 97 === 5 ? { again: 'The first reply could not be read: it ended before its result.', resumed: true } : {}) });
   }
