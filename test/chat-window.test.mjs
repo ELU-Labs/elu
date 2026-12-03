@@ -163,12 +163,17 @@ test('a tick paints the seconds of the step at work without reading everything a
   const looked = new Set(), real = fs.readdirSync;
   fs.readdirSync = function (dir, ...rest) { if (String(dir).endsWith(`${path.sep}tasks`)) looked.add(Date.now()); return real.call(this, dir, ...rest); };
   t.after(() => { fs.readdirSync = real; });
+  // Its row in Sessions spins while it works, also between the draws that read everything.
+  const spins = new Set(), spinner = () => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.exec(v.current.panels.board.items.map(item => bare(item.getText())).find(row => /Count the coupons/.test(row)) ?? '')?.[0];
+  const sample = setInterval(() => { const glyph = spinner(); if (glyph) spins.add(glyph); }, 50); t.after(() => clearInterval(sample));
   const first = seconds(), before = draws, began = Date.now();
   await until(() => seconds() >= first + 3, 'its seconds moving on', 10000);
+  clearInterval(sample);
   const took = Date.now() - began, ticks = took / 300, drawn = draws - before;
   fs.readdirSync = real;
   assert.ok(drawn <= Math.ceil(ticks / 2), `${drawn} draws read everything in ${ticks.toFixed(1)} ticks`);
   assert.ok(looked.size <= Math.ceil(ticks / 2) + 1, `the sessions were listed ${looked.size} times in ${ticks.toFixed(1)} ticks`);
+  assert.ok(spins.size > drawn, `its row spun through ${spins.size} glyphs in ${drawn} draws`);
   // A step that lands in its log shows at the next tick, not three ticks later.
   fs.appendFileSync(log, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'ok' }] } })}\n${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'call-2', name: 'Read', input: { file_path: 'src/coupon.mjs' } }] } })}\n`);
   const landed = Date.now();
