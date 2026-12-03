@@ -48,6 +48,7 @@ import { PIECE } from '../lib/peer/pictures.mjs';
 import { savePeerPolicy } from '../lib/peer/settings.mjs';
 import { approveTask, currentTask, planFile, proposeTask, reportProgress } from '../lib/plan.mjs';
 import { slotsWith } from '../lib/peer/project-share.mjs';
+import { setBoardOff } from '../lib/peer/shares.mjs';
 
 // A connection as the daemon hands it to a method: admitted, on a build that has remote
 // sessions and shared projects unless said otherwise, recording what is sent to it.
@@ -1095,6 +1096,32 @@ test('a long session keeps its newest 4000 events there, and a computer that was
   assert.equal(seen().behind, false); assert.equal(seen().seq, 6101);
   assert.deepEqual(seen().entries.map(entry => entry.text), ['Plan the coupons', 'Planned.'], 'the rest of an answer whose start is gone is not shown as one');
   assert.equal(seen().steps.at(-1).text, 'step 6100');
+});
+
+// A list of many pages after the projects that computer shows changed (/share off and on there):
+// its first page says full, and so do the pages after it, so no session drops out of the list.
+test('a computer with more than a page of sessions is listed here whole again after the projects it shows change, every page of it', async t => {
+  const { laptop, devbox, project, toHost, viewCtx, host } = pair(t);
+  withHome(devbox.home, () => { for (let id = 1; id <= 150; id++) chat(project.root, id, { goal: `Session ${id}`, minutes: 150 - id }); relist(); });
+  let now = Date.now();
+  const tick = async () => { now += 4000; await withHome(laptop.home, () => listTick(viewCtx, now)); };
+  const listed = () => withHome(laptop.home, () => remoteMachines()[0]?.sessions?.length ?? 0);
+  await tick(); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => relist()); await tick();
+  assert.equal(listed(), 150);
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); }); await tick();
+  assert.equal(listed(), 0);
+  withHome(devbox.home, () => { setBoardOff(project.root, false); relist(); }); await tick(); await tick();
+  assert.equal(listed(), 150, 'every session again, not only the first page');
+  withHome(devbox.home, () => relist()); await tick(); await tick();
+  assert.equal(listed(), 150);
+  // An ELU from before this asks for the pages after a full first one with its old cursor: they go full too.
+  const cursor = withHome(devbox.home, () => host['elu.remote.list']({ limit: 100 }, toHost)).cursor;
+  withHome(devbox.home, () => { setBoardOff(project.root, true); relist(); host['elu.remote.list']({ since: cursor, limit: 100 }, toHost); setBoardOff(project.root, false); relist(); });
+  const first = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, limit: 100 }, toHost));
+  const second = withHome(devbox.home, () => host['elu.remote.list']({ since: cursor, after: first.next, limit: 100 }, toHost));
+  assert.deepEqual([first.full, first.sessions.length, second.full, second.sessions.length, second.next], [true, 100, true, 50, null]);
 });
 
 test('a session started there by hand is watched from here: live, continued, stopped and answered as one started from here', async t => {
