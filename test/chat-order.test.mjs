@@ -11,7 +11,7 @@ import { remoteSessions as remoteGlue } from '../lib/terminal-remote.mjs';
 import { remoteRow, rowBadge } from '../lib/board.mjs';
 import { taskPlace } from '../lib/terminal-plan.mjs';
 import { proposeTask, approveTask, planFile } from '../lib/plan.mjs';
-import { saveRequest, pendingRequests } from '../lib/workspace.mjs';
+import { saveRequest, pendingRequests, removeRequest } from '../lib/workspace.mjs';
 import { KEEP_GOING_TEXT } from '../lib/elu-sent.mjs';
 import { ASIDE_ANSWERED, saveAside } from '../lib/message-aside.mjs';
 import { saveTask, readTask, taskDir, lock } from '../lib/state.mjs';
@@ -622,4 +622,24 @@ test("↑ in a session here brings back only what the owner typed: never an appr
     seen.push(ask.getValue());
   }
   assert.deepEqual(seen, ['Also trim spaces', 'Fix the report']);
+});
+
+// A message sent after a /model with words waits behind it for the turn to end (lib/workspace.mjs
+// typedFront): the running turn does not read it, and its row says it starts when that turn ends.
+test('a message sent after a /model message waits for the running turn to end, and its row says so', { timeout: 60000 }, async t => {
+  const p = start(t), repo = localSession(p, { state: 'running', live: true, replies: [[9, 'Here is the Task for it.']], asked: [[1, 'Go on with it']] });
+  saveTask(repo, { ...readTask(repo, '4'), activeInbox: true });
+  const queued = { state: 'queued', priority: 0, continuationTaskId: '4', attempts: 0, notBefore: null, typed: true };
+  const model = saveRequest(p.root, 'Check the test file too', null, { ...queued, model: { vendor: 'claude', model: 'sonnet' }, queuedAt: ago(0.3), createdAt: ago(0.3) });
+  saveRequest(p.root, 'And the README', null, { ...queued, queuedAt: ago(0.2), createdAt: ago(0.2) });
+  const v = await view(p, { columns: 140, rows: 50, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { chat } = v.panels, ENDS = /\((?:starts when this turn ends|starts next turn)\)/;
+  await until(() => flat(chat.getText()).includes('And the README'), 'its chat');
+  const said = flat(chat.getText()), readme = said.slice(said.indexOf('Check the test file too') + 'Check the test file too'.length);
+  assert.doesNotMatch(said, /going to the (?:running )?turn|reads it at its next step/, `a message behind the /model one is said to go to the running turn:\n${chat.getText()}`);
+  assert.match(readme, ENDS); assert.match(readme, /And the README It starts when the running turn ends\./);
+  // With the /model message gone, it is at the front and goes to the running turn.
+  removeRequest(p.root, model.id);
+  await until(() => /\((?:going to the running turn|going to the turn)\)/.test(flat(chat.getText())), `it goes to the running turn:\n${chat.getText()}`);
 });
