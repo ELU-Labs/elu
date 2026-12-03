@@ -278,6 +278,10 @@ test('a schedule is listed once, by its run, with ◷ in front of its name: ther
   assert.deepEqual(paused.map(row => [row.kind, row.group, row.order]), [['schedule', 3, -Date.parse(every.lastRunAt)]]);
   assert.deepEqual(boardSections(paused).filter(line => line.header).map(line => line.header), ['Recent']);
   assert.match(line(paused[0], 40), /^· ◷ Get the issues from the… +paused$/); assert.equal(barCells(paused[0], 40, now)[1].tone, 'muted');
+  assert.deepEqual(rowActions(paused[0]), [['enter', 'open'], ['r', 'run now'], ['p', 'resume'], ['x', 'delete']]);
+  // A one-time schedule paused until its time passed has no next run to resume: p is not offered.
+  const passed = boardRows([{ ...home, tasks: [], closed: [], archived: [] }], now, { schedules: [{ ...every, when: { kind: 'once', at: at(14), label: 'once' }, enabled: false }] });
+  assert.deepEqual(rowActions(passed[0]), [['enter', 'open'], ['r', 'run now'], ['x', 'delete']]);
   // One that never ran sorts by when it was made.
   const never = boardRows([{ ...home, tasks: [], closed: [], archived: [] }], now, { schedules: [{ ...every, enabled: false, runs: 0, lastTaskId: null, lastRequestId: null, lastRunAt: null }] });
   assert.deepEqual(never.map(row => [row.group, row.order]), [[3, -Date.parse(every.createdAt)]]);

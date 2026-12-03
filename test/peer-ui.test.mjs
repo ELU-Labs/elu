@@ -3081,6 +3081,16 @@ test('share, invite and join use the open project', async t => {
   assert.deepEqual(peer.calls.find(row => row[0] === 'saveTeamAccess').slice(1), ['team-2', { handling: 'auto', rules: '', root: p.root }]);
 });
 
+// With no team there is nobody to share with: a share saved then would reach no team, one made
+// later included. /share says there is no team, and saves nothing.
+test('/share on no team says so and shares nothing', async t => {
+  const p = project(later(t)); environment(t, p.parent);
+  const peer = fakePeer({ teamless: true }), v = await view(t, { repo: repository(p.root), peer });
+  await send(v, '/share web');
+  await until(() => /No team yet\. Invite someone with \/invite, or join with \/join CODE\./.test(v.panels.status.getText()), 'no team');
+  assert.equal(peer.calls.some(row => row[0] === 'share'), false);
+});
+
 test('a code made in another project of the team: /join takes the open project as that one, before what teammates can do here is saved', async t => {
   const p = project(later(t)); environment(t, p.parent);
   const other = 'e'.repeat(16), peer = fakePeer({ joined: { id: 'team-2', name: 'Docs', project: other, inviter: { name: 'sara', fingerprint: 'bbbbbbbb' } } });
