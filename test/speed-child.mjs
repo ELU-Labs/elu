@@ -108,7 +108,7 @@ if (mode === 'conductor') {
 if (mode === 'peer') {
   const { PeerDaemon } = await import('../lib/peer/daemon.mjs');
   const { peerDir, peerFile, peerRepo } = await import('../lib/peer/paths.mjs');
-  const { identity } = await import('../lib/peer/identity.mjs');
+  const { createIdentity, identity, loadIdentity } = await import('../lib/peer/identity.mjs');
   const { thisMachine } = await import('../lib/peer/status.mjs');
   const { lock } = await import('../lib/state.mjs');
   const { mkdir, atomic } = await import('../lib/util.mjs');
@@ -118,6 +118,7 @@ if (mode === 'peer') {
   for (let n = 0; n < 2; n++) { const row = crypto.randomUUID(); atomic(peerFile('remote', 'host', `${row}.json`), { id: row, machine, root: repo.root, requestId: null, taskId: String(id), ref: `ref-${n}`, watched: true, text: 'Synthetic long session', createdAt: now, updatedAt: now, seq: 0, first: 1, seen: {} }); }
   // The daemon as start() makes it, with no network under it.
   const daemon = new PeerDaemon({ conductor: () => {}, idleMs: Infinity });
+  if (!loadIdentity()) createIdentity({ name: 'speed' });
   daemon.release = lock(peerRepo(), 'peer'); daemon.me = identity(); daemon.recall(); daemon.mine = thisMachine();
   daemon.ctx = { me: daemon.me, event: text => daemon.event(text), kick: () => {}, dial: () => {}, session: () => null, push: () => {}, name: key => daemon.name(key), box: () => null, log: text => daemon.log(text), soon: () => {}, boxName: () => daemon.mine?.box ?? null, repos: () => daemon.repos ?? null };
   daemon.node = { dial() {}, leave() {}, refresh: async () => {}, saveRouting() {}, destroy: async () => {}, connections: new Map(), counters: { direct: 0, relayed: 0, failed: 0 } };

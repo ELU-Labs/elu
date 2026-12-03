@@ -23,8 +23,13 @@ import { viewTask } from '../lib/projects.mjs';
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
-const made = new Map(), folders = [];
-after(() => { for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true }); });
+const made = new Map(), folders = [], running = new Set();
+// What a test left running ends before its folders go; a file a process wrote as it ended is removed with them.
+after(async () => {
+  for (const run of running) run.kill('SIGKILL');
+  while (running.size) await new Promise(resolve => setTimeout(resolve, 20));
+  for (const folder of folders) for (let again = 5; ; again--) { try { fs.rmSync(folder, { recursive: true, force: true }); break; } catch (error) { if (error.code !== 'ENOTEMPTY' || !again) throw error; } }
+});
 // A world: its own state folders, and a project with the long session at this scale.
 function world(scale) {
   if (made.has(scale)) return made.get(scale);
@@ -60,6 +65,7 @@ function written(write) {
 }
 
 test('a warm read of a long session takes under 5 ms, and saving one new message writes under 64 KB, at its size and five times it', { timeout: 600000 }, t => {
+  const failures = [];
   for (const scale of [1, 5]) {
     const w = world(scale);
     t.diagnostic(`${scale}x: ${w.big.messages} messages, ${w.big.runs} runs, ${w.big.jobs} jobs; the record and the files beside it ${(w.big.recordBytes / 1e6).toFixed(1)} MB; made in ${w.madeMs} ms`);
@@ -74,10 +80,11 @@ test('a warm read of a long session takes under 5 ms, and saving one new message
       t.diagnostic(`${scale}x: readTask cold ${cold.toFixed(1)} ms, warm ${warm.toFixed(2)} ms; viewTask warm ${view.toFixed(2)} ms; one new message wrote ${bytes} bytes`);
       assert.equal(back.messages.length, messages + 1, 'the message is saved');
       assert.equal(back.messages.at(-1).text, 'One more message.');
-      assert.ok(warm < WARM_READ_MS, `${scale}x: a warm read of the session took ${warm.toFixed(2)} ms`);
-      assert.ok(bytes < SAVE_BYTES, `${scale}x: saving one new message wrote ${bytes} bytes`);
+      if (!(warm < WARM_READ_MS)) failures.push(`${scale}x: a warm read of the session took ${warm.toFixed(2)} ms`);
+      if (!(bytes < SAVE_BYTES)) failures.push(`${scale}x: saving one new message wrote ${bytes} bytes`);
     });
   }
+  assert.deepEqual(failures, []);
 });
 
 // Runs one of the processes on a world; resolves with what it printed (speed-child.mjs).
@@ -87,11 +94,13 @@ function child(w, mode, { warmMs, idleMs, ready = null }) {
     const env = { ...process.env, ...w.env, HOME: home, ELU_NO_COLOR: '1', ELU_NO_UPDATE_CHECK: '1', ELU_NO_GITHUB_PAIRING: '1', TERM: 'xterm-256color' };
     for (const key of ['ELU_SESSION', 'ELU_PROJECT', 'ELU_COMMAND_FOLDER', 'ELU_TURN', 'NODE_TEST_CONTEXT']) delete env[key];
     const run = spawn(process.execPath, [CHILD, mode, w.root, BIG_ID, String(warmMs), String(idleMs)], { env, cwd: w.root, stdio: ['ignore', 'pipe', 'pipe'] });
+    running.add(run);
     let out = '', err = '';
     run.stdout.on('data', data => { out += data; if (ready && out.includes('READY')) { ready(); ready = null; } });
     run.stderr.on('data', data => { err += data; });
     run.on('error', reject);
     run.on('close', code => {
+      running.delete(run);
       const line = out.split('\n').find(row => row.startsWith('SPEED '));
       if (code !== 0 || !line) return reject(new Error(`${mode} exited ${code}: ${err.slice(-2000)}`));
       resolve(JSON.parse(line.slice(6)));
