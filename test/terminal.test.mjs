@@ -9758,6 +9758,25 @@ test('a change the bot that oversees made to his decisions shows as his, via the
   v.input.write('\x1b'); await until(() => !modal(v, 'Task'), 'closed');
 });
 
+// A new goal from /done (Keep open, new goal) changes the Task in place and keeps the earlier
+// goal in it (lib/plan.mjs setGoal). Ctrl+T showed only the new goal; it shows the goal it has
+// now, then each earlier goal as it was, until he set the next, with what was met of it.
+import { setGoal } from '../lib/plan.mjs';
+test('Ctrl+T after a new goal from /done: the Task shows the goal it has now, then the earlier goal as it was until he set the new one', { timeout: 30000 }, async t => {
+  const p = setup(t), TASK = { title: 'Uppercase coupons', description: 'Make normalize return upper case.', goal: 'Coupon codes compare equal whatever their case.', objectives: ['normalize returns the code in upper case', 'The coupon test passes'], priority: 'medium', severity: 'low' };
+  liveTask(p.root, { id: '3', goal: 'Uppercase coupon codes', state: 'ready' });
+  proposeTask(p.repo, '3', TASK); approvePlan(p.repo, '3'); reportProgress(p.repo, '3', { met: [1, 2], evidence: [[1, 'src/coupon.mjs returns value.toUpperCase()']] });
+  const replaced = setGoal(p.repo, '3', { goal: 'Coupons ignore surrounding spaces', objectives: ['normalize removes the spaces', 'a test covers the spaces'] }).goals[0].at;
+  const v = await view(t, { repo: p.repo, conductor: false }), panels = v.current.panels;
+  await openTask(v, /Uppercase coupons/);
+  panels.ask.focus(); await until(() => panels.ask.__listener, 'the message box reads');
+  v.input.write('\x14'); await until(() => modal(v, 'Task'), 'Ctrl+T opens its Task');
+  const shown = dialogRows(v, 'Task').map(row => row.trimEnd()).filter(row => row);
+  assert.deepEqual(shown.slice(shown.indexOf('Goal'), shown.indexOf('Checklist')), ['Goal', 'Coupons ignore surrounding spaces', 'Objectives · 0 of 2 met', '  · normalize removes the spaces', '  · a test covers the spaces',
+    `Earlier goal · until ${clockTime(Date.parse(replaced))}`, TASK.goal, 'Objectives · 2 of 2 met', '  ✓ normalize returns the code in upper case', '    src/coupon.mjs returns value.toUpperCase()', '  ✓ The coupon test passes'], shown.join('\n'));
+  v.input.write('\x1b'); await until(() => !modal(v, 'Task'), 'closed');
+});
+
 // A session at work takes a new goal from the owner (lib/owner-check.mjs keepOpen): its Task
 // says it works and has New goal, and /done offers only that. The editor starts from its goal
 // and objectives as they are, so he adds or changes lines; what he saves is the Task's at once,

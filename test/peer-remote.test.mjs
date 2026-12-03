@@ -1625,6 +1625,9 @@ test('a session on my other computer that waits for my check is checked from her
     updateRequest(project.root, sent.id, { state: 'done', taskId: '1' });
     assert.equal(sessionPlace(readBoard(repo), readTask(repo, '1')), 'needs');
   });
+  // Its Task there shows the goal it has now, then the earlier goal as it was until I set the new one (goals).
+  const replaced = withHome(devbox.home, () => currentTask(repo, '1').goals[0].at);
+  assert.deepEqual((await check(one, { look: true })).goals, [{ goal: TASK.goal, objectives: [{ text: TASK.objectives[0], met: true, evidence: 'src/coupon.mjs returns value.toUpperCase()' }, { text: TASK.objectives[1], met: true, evidence: 'npm test: 1 passed' }], until: replaced }]);
   // At work there with its Task, it takes a new goal too, its turn not stopped: the answer says
   // so, with when its turn is told (takes), for the status line here.
   const before = withHome(devbox.home, () => { const was = readTask(repo, '1'); saveTask(repo, { ...was, state: 'running', activeRole: 'lead', activeInbox: true }); return was; });
