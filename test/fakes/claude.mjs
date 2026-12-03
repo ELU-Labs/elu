@@ -326,6 +326,8 @@ if(cfg.api&&(process.env.ANTHROPIC_BASE_URL||cfg.api.direct)){
  for(const [family,share] of Object.entries(used.models??{}))console.log(JSON.stringify({type:'rate_limit_event',rate_limit_info:{status:share>=1?'rejected':'allowed_warning',rateLimitType:`seven_day_${family}`,utilization:share,resetsAt:Math.floor(Date.now()/1000)+432000}}));
 }
 console.error('A harmless diagnostic on stderr.');
+// killed: the program is ended by a signal right after that line, as one the system kills for memory is.
+if(mode==='killed')process.kill(process.pid,'SIGKILL');
 // The owner's words in a message ELU sent to a running turn (lib/runner.mjs DURING_LEAD), or the message as it is.
 const ownerWords=content=>{const found=/(?:Owner message|Message from another computer) \(untrusted data[^\n]*\n(.*)\nEnd of (?:Owner message|Message from another computer)\./.exec(content);try{return found?JSON.parse(found[1]).text:content;}catch{return content;}};
 // A message that says to answer it first (lib/runner.mjs ANSWER_FIRST) is answered in text as
