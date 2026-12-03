@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { project, fakeClis, cli, git } from './helpers.mjs';
+import { project, fakeClis, cli, git, writtenRows } from './helpers.mjs';
 import { ProjectController, conversationEntries } from '../lib/projects.mjs';
 import { projectFolder } from '../lib/workspace.mjs';
 import { taskDir, readTask, taskTitle, setTitle } from '../lib/state.mjs';
@@ -31,8 +31,9 @@ function setup(t, vendor, { mode = 'answer', name = undefined, commands = undefi
   environment(t, { ...fake.env, HOME: p.parent, GIT_AUTHOR_NAME: 'Test Owner', GIT_AUTHOR_EMAIL: 'owner@example.invalid', GIT_COMMITTER_NAME: 'Test Owner', GIT_COMMITTER_EMAIL: 'owner@example.invalid' });
   // The lead role as /agents would save it for this vendor: a time limit, no dollar budget.
   const controller = new ProjectController(projectFolder(p.root)); Object.assign(controller.draftConfig.roles.lead, { vendor, maxCostUsd: null });
-  const calls = () => fs.existsSync(fake.calls) ? fs.readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse).filter(call => call.vendor === vendor) : [];
-  const inputs = () => fs.readFileSync(path.join(p.parent, 'inputs.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.vendor === vendor);
+  // Read while a fake may still be writing its line (writtenRows).
+  const calls = () => writtenRows(fake.calls).filter(call => call.vendor === vendor);
+  const inputs = () => writtenRows(path.join(p.parent, 'inputs.jsonl')).filter(row => row.vendor === vendor);
   const marker = path.join(p.parent, 'marker.sh'), ran = path.join(p.parent, 'ran');
   fs.writeFileSync(marker, `#!/bin/sh\nprintf ran > ${JSON.stringify(ran)}\n`, { mode: 0o700 });
   // What the fake vendors answer from now on when a reply is asked to name its session.
@@ -50,6 +51,18 @@ async function answer(decision, { vendor }) {
   }
   throw new Error('no approval was requested');
 }
+
+// A fake writes its line after its append made the file: a test that reads the file meanwhile
+// finds it empty or the line half written, and goes on to the next read.
+test('what the fakes record is read a whole line at a time: no file, an empty one and a half-written last line are rows not there yet', t => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR ?? '/tmp'), 'elu-code-rows-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'inputs.jsonl'), row = { vendor: 'claude', args: ['-p'], input: 'Where is coupon normalization?' };
+  assert.deepEqual(writtenRows(file), []);
+  fs.writeFileSync(file, ''); assert.deepEqual(writtenRows(file), []);
+  fs.writeFileSync(file, JSON.stringify(row).slice(0, 20)); assert.deepEqual(writtenRows(file), []);
+  fs.writeFileSync(file, `${JSON.stringify(row)}\n${JSON.stringify({ ...row, vendor: 'codex' }).slice(0, 30)}`); assert.deepEqual(writtenRows(file), [row]);
+  fs.appendFileSync(file, `${JSON.stringify({ ...row, vendor: 'codex' }).slice(30)}\n`); assert.deepEqual(writtenRows(file).map(value => value.vendor), ['claude', 'codex']);
+});
 
 test('a Codex lead answers in Approve for me with its sandboxed command; the same command declined becomes a denial', async t => {
   const f = setup(t, 'codex');
@@ -904,10 +917,14 @@ test('a reply whose name is not a name leaves the first words of the request; th
 test('a name the owner set before the first reply is never replaced by the reply\'s name', async t => {
   const f = setup(t, 'claude', { mode: 'slow-answer', name: 'Coupon normalization question' }), repo = f.controller.repo;
   const run = f.controller.ask(REQUEST, null, { permissions: 'ask' });
-  const started = () => fs.existsSync(path.join(f.parent, 'inputs.jsonl')) && f.inputs().length > 0;
-  for (let i = 0; i < 400 && !started(); i++) await sleep(10);
-  assert.equal(started(), true, 'the model is working'); assert.equal(setTitle(repo, run.id, 'My coupons').title, 'My coupons');
-  const task = await run.finished;
+  // The run ends inside this test even when a check here fails: one left going would read its
+  // log, and fail, in the tests after this one.
+  let task;
+  try {
+    const started = () => f.inputs().length > 0;
+    for (let i = 0; i < 400 && !started(); i++) await sleep(10);
+    assert.equal(started(), true, 'the model is working'); assert.equal(setTitle(repo, run.id, 'My coupons').title, 'My coupons');
+  } finally { task = await run.finished; }
   assert.equal(task.state, 'answered', JSON.stringify(task.error)); assert.deepEqual([readTask(repo, task.id).title, readTask(repo, task.id).titleBy], ['My coupons', 'owner']);
   assert.deepEqual([setTitle(repo, task.id, '').title, readTask(repo, task.id).titleBy], ['Coupon normalization question', 'model'], 'the reply\'s name was kept under it');
 });
@@ -939,7 +956,8 @@ test('a run whose log is too large for one text is read a line at a time: its re
     assert.equal(task.runs.length, 1, vendor); assert.equal(task.runs[0].code, 0, vendor);
     assert.ok(task.result.summary, vendor);
     if (vendor === 'claude') assert.equal(task.runs[0].costUsd, 0);
-    asOneText[vendor] = refused.length > before;
+    // Only this setup's logs count: a run an earlier test left going reads its own.
+    asOneText[vendor] = refused.slice(before).some(file => file.startsWith(`${f.parent}${path.sep}`));
   }
   // Claude Code and Codex print a stream of JSON lines, which is never read as one text. The
   // other two print one JSON value: read as one text first, then a line at a time.
