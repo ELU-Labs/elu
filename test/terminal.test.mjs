@@ -4415,8 +4415,16 @@ test("typed into a schedule's run that waits for a free slot, the message goes w
   assert.equal(saved('Nightly check').goal, 'Nightly check\n\nAlso check the docs build');
   assert.equal(saved('Also check the docs build'), undefined, 'it never took the place of the schedule\'s message');
   assert.equal(saved('Nightly check').scheduleId, 'schedule-0000000b'); assert.equal(saved('Nightly check').typed, true);
+  assert.equal(saved('Nightly check').scheduleText, 'Nightly check', 'the schedule\'s own words are kept apart from his');
   await until(() => saved('Nightly check')?.state === 'running', 'it starts now, past the one slot');
   assert.equal(saved('Check the coupon module').state, 'running');
+  // The session it started opens with the schedule's words under Schedule; his follow as his own message.
+  const run = () => projectSnapshot(p.repo).tasks.find(task => task.scheduleId === 'schedule-0000000b');
+  await until(() => run()?.messages?.length, 'the run is a session with its first message');
+  assert.equal(run().scheduleText, 'Nightly check');
+  assert.deepEqual(conversationEntries(p.repo, run(), { all: true }).slice(0, 2).map(entry => [entry.role, entry.text]), [['You', 'Nightly check'], ['You', 'Also check the docs build']]);
+  await until(() => /Schedule [^┃]*┃ Nightly check You [^┃]*┃ Also check the docs build/.test(chat()), 'the chat names who wrote each part');
+  assert.doesNotMatch(chat(), /┃ Nightly check ┃ ┃ Also check the docs build/);
 });
 
 // The first message of a session waits a moment for the conductor. A second one sent in that
