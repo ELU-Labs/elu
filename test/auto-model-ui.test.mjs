@@ -20,6 +20,7 @@ import { createIdentity } from '../lib/peer/identity.mjs';
 import { createTeam } from '../lib/peer/roster.mjs';
 import { createInvite, redeemCode } from '../lib/peer/invite.mjs';
 import { share, setTeamProject } from '../lib/peer/shares.mjs';
+import { markMyComputer } from '../lib/peer/my-computers.mjs';
 import { saveTeamAccess } from '../lib/peer/access.mjs';
 import { hostMethods, hostTick, projectKey, relist } from '../lib/peer/remote.mjs';
 import { atomic, personalDirectory } from '../lib/util.mjs';
@@ -595,6 +596,8 @@ test('a session with Auto model, from another computer: its model reads Auto mod
 test("his answer to a session's check from another computer picks no step of Auto model: it was not typed here; the same answer here does", { timeout: 120000 }, async t => {
   const w = await sharedSession(t);
   changeSettings(w.repo, '1', task => { task.auto = true; });
+  // Only the owner's own computers answer a check here: sara's computer is marked his.
+  markMyComputer(SARA, 'laptop');
   w.check({ answer: 'goal', text: 'And the import path?' });
   const away = pendingRequests(w.root).find(row => row.goal === 'And the import path?');
   assert.deepEqual([String(away.continuationTaskId), away.typed, away.byElu], ['1', true, true]);
