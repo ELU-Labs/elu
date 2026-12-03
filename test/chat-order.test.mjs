@@ -643,3 +643,36 @@ test('a message sent after a /model message waits for the running turn to end, a
   removeRequest(p.root, model.id);
   await until(() => /\((?:going to the running turn|going to the turn)\)/.test(flat(chat.getText())), `it goes to the running turn:\n${chat.getText()}`);
 });
+
+// The status line took fewer rows but still more than one while the chat was at its end (a Task
+// that waits for approval keeps one of them): the pane above grew, and the chat stays at its end
+// and follows what comes next, without the owner paging down.
+test('at 80x24 a chat at its end stays at its end when the status line under it takes fewer rows, and follows what comes next', { timeout: 60000 }, async t => {
+  const p = start(t), repo = localSession(p, { ...LONG.here, waiting: [], plan: { minutes: 0.2, approved: false } });
+  const v = await view(p, { columns: 80, rows: 24, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { chat, ask, status } = v.panels;
+  await until(() => flat(chat.getText()).includes('Fix the report totals'), 'its chat');
+  v.input.write('\r'); await until(() => v.current.screen.focused === ask && v.current.session === '4', 'the message box of the session'); await pause(200);
+  const say = async (text, said, rows) => {
+    await until(() => ask.__listener, 'message box');
+    ask.setValue(text); ask.submit();
+    await until(() => said.test(flat(status.getText())) && status.height === rows, `the status line on ${rows} rows: ${status.height} ${JSON.stringify(status.getText())}`);
+    await pause(300);
+  };
+  // At its end: the last row of the chat is the last row of the pane, on the screen too.
+  const atEnd = when => {
+    const shown = onScreen(v).shown.at(-1)?.trim() ?? '', rows = `${when}:\n${onScreen(v).rows.join('\n')}`;
+    assert.equal(chat.childBase + chat.height - chat.iheight, chat.getScrollHeight(), `not at its end ${rows}`);
+    assert.ok(shown && flat(chat.getText()).endsWith(flat(shown)), `the end of the chat is not the last row on the screen ${rows}`);
+  };
+  atEnd('at first');
+  await say('/ask', /Unknown command: \/ask\./, 3); atEnd('with the status line on 3 rows');
+  await say('/stop', /Nothing is running in this chat\./, 2); atEnd('once the status line took 2 rows');
+  // What comes next shows at the end of the pane.
+  const task = readTask(repo, '4');
+  saveTask(repo, { ...task, messages: [...task.messages, { at: new Date().toISOString(), text: 'One more question about the totals.' }] });
+  await until(() => flat(chat.getText()).includes('One more question about the totals.'), 'the new message in the chat'); await pause(300);
+  atEnd('after what came next');
+  assert.ok(onScreen(v).shown.some(row => row.includes('One more question')), `what came next is not in view:\n${onScreen(v).rows.join('\n')}`);
+});
