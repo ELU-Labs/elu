@@ -22,7 +22,7 @@ test('only the messages the owner typed are his to bring back, never ELU\'s note
     assert.equal(typedByOwner({ at, text, during: true }), false, `taken by a running turn: ${text.slice(0, 60)}`);
   }
   // Others' words: a bot's, a teammate's, a schedule's, ELU's lines, the model's own while it worked.
-  for (const row of [{ text: 'Looks fine.', bot: 'pair', from: '@pair' }, { text: 'hi', from: 'Ana', peer: 'k' }, { text: 'Run the tests', scheduled: true }, { text: 'Goal changed.', from: 'ELU', line: true }, { text: 'Fixed 2', loop: true }, { text: 'On it.', whileWorking: true, lead: true }, { text: 'Note', overseer: true }]) assert.equal(typedByOwner({ at, ...row }), false, JSON.stringify(row));
+  for (const row of [{ text: 'Approved the Task: Uppercase coupons' }, { text: 'Looks fine.', bot: 'pair', from: '@pair' }, { text: 'hi', from: 'Ana', peer: 'k' }, { text: 'Run the tests', scheduled: true }, { text: 'Goal changed.', from: 'ELU', line: true }, { text: 'Fixed 2', loop: true }, { text: 'On it.', whileWorking: true, lead: true }, { text: 'Note', overseer: true }]) assert.equal(typedByOwner({ at, ...row }), false, JSON.stringify(row));
   // His own: typed here, sent to a running turn, to a bot, from his other computer.
   for (const row of [{ text: 'Please start the build job' }, { text: 'y' }, { text: 'and the lint too', during: true }, { text: 'check it', to: '@pair' }, { text: 'from my laptop', computer: 'a'.repeat(64) }]) assert.equal(typedByOwner({ at, ...row }), true, JSON.stringify(row));
 });

@@ -130,6 +130,34 @@ test('recovery of a gentle run that ended with ELU ends what it left running and
   assert.equal(recoverProcess({ pid: dead, identity: 'gone', born: 'gone', bin: 'claude' }), 'interrupted');
   assert.equal(fs.existsSync(at('.bashrc')), true);
 });
+// A run that is not gentle (Codex headless, a check) left by an ELU that ended without stopping
+// it: recovery ends it with what it started, as a stop does, a command in a session of its own
+// and one in its group among them, whether the vendor still runs or ended with ELU. A stand-in
+// conductor runs the run and is killed, as kill -9 ends the real one.
+test('recovery of a run that is not gentle ends what it started, in a session of its own or in its group, the vendor alive or gone', async (t) => {
+  const alive = pid => { const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }); return r.status === 0 && Boolean(r.stdout.trim()) && !r.stdout.trim().startsWith('Z'); };
+  const lib = new URL('../lib/process.mjs', import.meta.url).href;
+  for (const vendorGone of [false, true]) {
+    const cwd = temp(t), pids = path.join(cwd, 'pids.json'), processFile = path.join(cwd, 'process.json');
+    const vendor = `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+      const apart = spawn('sh', ['-c', 'while :; do sleep 1; done'], { detached: true, stdio: 'ignore' });
+      const grouped = spawn('sh', ['-c', 'while :; do sleep 1; done'], { stdio: 'ignore' });
+      fs.writeFileSync(${JSON.stringify(pids)}, JSON.stringify([apart.pid, grouped.pid]));
+      setInterval(() => {}, 1000);`;
+    const conductor = spawn(process.execPath, ['--input-type=module', '-e', `import { runProcess, agentEnv } from ${JSON.stringify(lib)}; await runProcess({ bin: process.execPath, args: ['-e', ${JSON.stringify(vendor)}], cwd: ${JSON.stringify(cwd)}, env: agentEnv(), logFile: ${JSON.stringify(path.join(cwd, 'run.log'))}, processFile: ${JSON.stringify(processFile)}, timeoutSeconds: 60 });`], { stdio: 'ignore' });
+    const until = Date.now() + 10000; while (!fs.existsSync(pids) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 20));
+    const [apart, grouped] = JSON.parse(fs.readFileSync(pids, 'utf8')), record = JSON.parse(fs.readFileSync(processFile, 'utf8'));
+    t.after(() => { for (const pid of [apart, grouped, record.pid, conductor.pid]) { try { process.kill(pid, 'SIGKILL'); } catch {} } });
+    assert.match(record.mark ?? '', /^[0-9a-f-]{36}$/, 'the run\'s file names its mark'); assert.equal(record.gentle, undefined);
+    // ELU ends without stopping the run; with the vendor gone too, its group and the command apart from it run on.
+    conductor.kill('SIGKILL'); await new Promise(resolve => conductor.exitCode !== null || conductor.signalCode !== null ? resolve() : conductor.once('exit', resolve));
+    if (vendorGone) { process.kill(record.pid, 'SIGKILL'); for (const end = Date.now() + 3000; alive(record.pid) && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20)); }
+    assert.deepEqual([alive(apart), alive(grouped)], [true, true]);
+    assert.equal(recoverProcess(record), vendorGone ? 'interrupted' : 'stopped');
+    const gone = Date.now() + 3000; while ((alive(apart) || alive(grouped) || alive(record.pid)) && Date.now() < gone) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual([alive(apart), alive(grouped), alive(record.pid)], [false, false, false], `nothing it started is left (vendor ${vendorGone ? 'gone' : 'alive'})`);
+  }
+});
 test('role environments omit application credentials and nested-session control variables', () => {
   const env = agentEnv({ PATH: '/usr/bin', HOME: '/example', CLAUDECODE: '1', GH_TOKEN: 'synthetic', OPENAI_API_KEY: 'synthetic', ANTHROPIC_API_KEY: 'synthetic', CLOUDSDK_AUTH_ACCESS_TOKEN: 'synthetic', SECRET: 'synthetic' });
   assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/example' });

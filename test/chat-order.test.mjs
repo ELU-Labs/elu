@@ -11,9 +11,11 @@ import { remoteSessions as remoteGlue } from '../lib/terminal-remote.mjs';
 import { remoteRow, rowBadge } from '../lib/board.mjs';
 import { taskPlace } from '../lib/terminal-plan.mjs';
 import { proposeTask, approveTask, planFile } from '../lib/plan.mjs';
-import { saveRequest, pendingRequests } from '../lib/workspace.mjs';
+import { saveRequest, pendingRequests, removeRequest } from '../lib/workspace.mjs';
+import { KEEP_GOING_TEXT } from '../lib/elu-sent.mjs';
 import { ASIDE_ANSWERED, saveAside } from '../lib/message-aside.mjs';
 import { saveTask, readTask, taskDir, lock } from '../lib/state.mjs';
+import { conversationEntries, archivedRecord } from '../lib/projects.mjs';
 import { processIdentity } from '../lib/process.mjs';
 
 // The owner typed a message over a session on his other computer and the pane drew it above
@@ -611,4 +613,105 @@ test('a click on the count of messages that wait shows the first of them at the 
   assert.ok(!onScreen(v).shown.some(row => row.includes('waits for your yes')), 'the message that waits is above, out of sight');
   sessionTabs.emit('click', { x: sessionTabs.aleft + sessionTabs.getText().indexOf('1 waiting'), y: sessionTabs.atop });
   await until(() => onScreen(v).shown[0]?.includes('ana on @my-box (waits for your yes)'), `the first row of the chat:\n${onScreen(v).rows.join('\n')}`);
+});
+
+// What ELU wrote in the owner's place is not his to send again (lib/elu-sent.mjs approvalText,
+// writtenByElu): ↑ in the message box of a session here brings back what he typed, never the
+// message an approval of a Task starts its work with, or a note ELU sent the session by itself.
+test("↑ in a session here brings back only what the owner typed: never an approval of a Task, a mode's approval or a note of ELU's", { timeout: 60000 }, async t => {
+  const p = start(t); localSession(p, { state: 'answered', replies: [[9, 'Here is the Task for it.'], [2, 'Done.']], asked: [[8, 'Approved the Task: Fix the report totals'], [6, 'Also trim spaces'], [5, 'Approve for me approved the Task: Fix the report totals'], [4, KEEP_GOING_TEXT]] });
+  const v = await view(p, { columns: 140, rows: 50, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { ask } = v.panels;
+  v.input.write('\r'); await until(() => v.current.screen.focused === ask && v.current.session === '4', 'the message box of the session');
+  const seen = [];
+  for (let press = 0; press < 6; press++) {
+    v.input.write('\x1b[A'); await pause(200);
+    if (v.current.screen.focused !== ask || ask.getValue() === seen.at(-1)) break;
+    seen.push(ask.getValue());
+  }
+  assert.deepEqual(seen, ['Also trim spaces', 'Fix the report']);
+});
+
+// A message sent after a /model with words waits behind it for the turn to end (lib/workspace.mjs
+// typedFront): the running turn does not read it, and its row says it starts when that turn ends.
+test('a message sent after a /model message waits for the running turn to end, and its row says so', { timeout: 60000 }, async t => {
+  const p = start(t), repo = localSession(p, { state: 'running', live: true, replies: [[9, 'Here is the Task for it.']], asked: [[1, 'Go on with it']] });
+  saveTask(repo, { ...readTask(repo, '4'), activeInbox: true });
+  const queued = { state: 'queued', priority: 0, continuationTaskId: '4', attempts: 0, notBefore: null, typed: true };
+  const model = saveRequest(p.root, 'Check the test file too', null, { ...queued, model: { vendor: 'claude', model: 'sonnet' }, queuedAt: ago(0.3), createdAt: ago(0.3) });
+  saveRequest(p.root, 'And the README', null, { ...queued, queuedAt: ago(0.2), createdAt: ago(0.2) });
+  const v = await view(p, { columns: 140, rows: 50, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { chat } = v.panels, ENDS = /\((?:starts when this turn ends|starts next turn)\)/;
+  await until(() => flat(chat.getText()).includes('And the README'), 'its chat');
+  const said = flat(chat.getText()), readme = said.slice(said.indexOf('Check the test file too') + 'Check the test file too'.length);
+  assert.doesNotMatch(said, /going to the (?:running )?turn|reads it at its next step/, `a message behind the /model one is said to go to the running turn:\n${chat.getText()}`);
+  assert.match(readme, ENDS); assert.match(readme, /And the README It starts when the running turn ends\./);
+  // With the /model message gone, it is at the front and goes to the running turn.
+  removeRequest(p.root, model.id);
+  await until(() => /\((?:going to the running turn|going to the turn)\)/.test(flat(chat.getText())), `it goes to the running turn:\n${chat.getText()}`);
+});
+
+// The status line took fewer rows but still more than one while the chat was at its end (a Task
+// that waits for approval keeps one of them): the pane above grew, and the chat stays at its end
+// and follows what comes next, without the owner paging down.
+test('at 80x24 a chat at its end stays at its end when the status line under it takes fewer rows, and follows what comes next', { timeout: 60000 }, async t => {
+  const p = start(t), repo = localSession(p, { ...LONG.here, waiting: [], plan: { minutes: 0.2, approved: false } });
+  const v = await view(p, { columns: 80, rows: 24, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { chat, ask, status } = v.panels;
+  await until(() => flat(chat.getText()).includes('Fix the report totals'), 'its chat');
+  v.input.write('\r'); await until(() => v.current.screen.focused === ask && v.current.session === '4', 'the message box of the session'); await pause(200);
+  const say = async (text, said, rows) => {
+    await until(() => ask.__listener, 'message box');
+    ask.setValue(text); ask.submit();
+    await until(() => said.test(flat(status.getText())) && status.height === rows, `the status line on ${rows} rows: ${status.height} ${JSON.stringify(status.getText())}`);
+    await pause(300);
+  };
+  // At its end: the last row of the chat is the last row of the pane, on the screen too.
+  const atEnd = when => {
+    const shown = onScreen(v).shown.at(-1)?.trim() ?? '', rows = `${when}:\n${onScreen(v).rows.join('\n')}`;
+    assert.equal(chat.childBase + chat.height - chat.iheight, chat.getScrollHeight(), `not at its end ${rows}`);
+    assert.ok(shown && flat(chat.getText()).endsWith(flat(shown)), `the end of the chat is not the last row on the screen ${rows}`);
+  };
+  atEnd('at first');
+  await say('/ask', /Unknown command: \/ask\./, 3); atEnd('with the status line on 3 rows');
+  await say('/stop', /Nothing is running in this chat\./, 2); atEnd('once the status line took 2 rows');
+  // What comes next shows at the end of the pane.
+  const task = readTask(repo, '4');
+  saveTask(repo, { ...task, messages: [...task.messages, { at: new Date().toISOString(), text: 'One more question about the totals.' }] });
+  await until(() => flat(chat.getText()).includes('One more question about the totals.'), 'the new message in the chat'); await pause(300);
+  atEnd('after what came next');
+  assert.ok(onScreen(v).shown.some(row => row.includes('One more question')), `what came next is not in view:\n${onScreen(v).rows.join('\n')}`);
+});
+
+// What his other computer (or a teammate's) wrote to the session's working bot reads as theirs,
+// waiting and after its turn took it, as one written to no bot does: never "You → @lead" here,
+// and never his own words in what the lessons pass keeps.
+test('a message another computer wrote to the session\'s working bot names who wrote it, held and after its turn', { timeout: 60000 }, async t => {
+  const p = start(t), id = '4', { repo } = liveTask(p.root, { id, goal: 'Fix the report', state: 'ready' }), dir = taskDir(repo, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const logFile = path.join(dir, 'lead-1.log');
+  logged(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'result', structured_output: { outcome: 'done', summary: 'It is fixed.' } }]);
+  // As lib/runner.mjs writes them: a message to the bot (to) from the box (computer), one taken by the running turn (during), and his own here.
+  saveTask(repo, { ...readTask(repo, id), permissions: 'ask', state: 'answered', runs: [{ role: 'lead', vendor: 'claude', logFile, code: 0, startedAt: ago(9.2), at: ago(9) }], messages: [
+    { at: ago(10), text: 'Fix the report' },
+    { at: ago(6), text: 'Typed here to lead', to: '@lead' },
+    { at: ago(5), text: 'From the box to lead', to: '@lead', computer: BOX },
+    { at: ago(3), text: 'From the box during', to: '@lead', computer: BOX, during: true },
+  ] });
+  saveRequest(p.root, 'Held from the box to lead', null, { priority: 0, attempts: 0, notBefore: null, computer: BOX, state: 'queued', continuationTaskId: id, bot: 'lead', queuedAt: ago(1), createdAt: ago(1) });
+  const task = readTask(repo, id), entries = conversationEntries(repo, task, { all: true });
+  assert.deepEqual(entries.filter(entry => /lead$/.test(entry.text)).map(entry => [entry.role, entry.computer ?? null]), [['You → @lead', null], ['You → @lead', BOX]]);
+  assert.equal(entries.find(entry => entry.text === 'From the box during').computer, BOX);
+  assert.deepEqual(archivedRecord(repo, task).messages.filter(row => row.from === 'owner').map(row => row.text), ['Fix the report', 'Typed here to lead'], 'only what he typed here is his');
+  const v = await view(p, { columns: 140, rows: 70, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  await until(() => v.panels.chat.getText().includes('Held from the box to lead'), 'the chat shows');
+  const said = v.panels.chat.getText(), head = text => rowsOf(said)[rowsOf(said).findIndex(row => row.includes(text)) - 1] ?? '';
+  assert.match(head('Typed here to lead'), /^You → @lead\b/);
+  assert.match(head('From the box to lead'), /^ana on @my-box → @lead\b/);
+  assert.match(head('From the box during'), /^ana on @my-box → @lead\b/);
+  assert.match(head('Held from the box to lead'), /^ana on @my-box → @lead \(/);
 });
