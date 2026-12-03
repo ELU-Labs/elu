@@ -193,7 +193,7 @@ test('the window, idle on Sessions, in the chat and on the Agents tab of a proje
   await runProcesses();
   const worlds = [world(1), world(5)], failures = [], sessions = REAL.sessions;
   for (const w of worlds) using(w, () => { const task = readTask(w.repo, BIG_ID); Object.assign(task, { state: 'ready', activeRole: null, activeLog: null }); saveTask(w.repo, task); });
-  const quiet = await Promise.all(worlds.map(w => child(w, 'idle-window', { warmMs: 4000, idleMs: 24000 })));
+  const quiet = await Promise.all(worlds.map(w => child(w, 'idle-window', { warmMs: 8000, idleMs: 30000 })));
   for (const [at, scale] of [1, 5].entries()) {
     const window = quiet[at], phases = [['on Sessions', window.sessions], ['in the chat', window], ['on the Agents tab', window.agents]];
     for (const [name, phase] of phases) {

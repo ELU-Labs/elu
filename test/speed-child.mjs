@@ -71,7 +71,7 @@ const repo = repository(root);
 
 if (mode === 'window' || mode === 'idle-window') {
   let renders = 0;
-  const ticks = timeTicks([350, 1050], () => renders);
+  const ticks = timeTicks([350, 1050], () => renders), launched = performance.now();
   const { launchTerminal } = await import('../lib/terminal.mjs');
   const input = new PassThrough(), output = new PassThrough();
   input.isTTY = output.isTTY = true; input.setRawMode = () => {}; output.columns = 170; output.rows = 50; output.resume();
@@ -87,9 +87,10 @@ if (mode === 'window' || mode === 'idle-window') {
   const { BIG_TITLE } = await import('./synthetic-session.mjs'), named = row => row.includes(BIG_TITLE);
   await until(() => rendered.view === 'tasks' && rows().some(named), () => `the long session in Sessions, not in ${JSON.stringify(rows().slice(0, 8))} (${rendered.view})`);
   // idle-window: a project where nothing works (the session waits for its owner), each view only
-  // idle, Sessions first, before the session is opened.
+  // idle, Sessions first, before the session is opened. What a window does once after it opens
+  // (its first look at the schedules, at 30 s, and its first at the artifacts) is past by then.
   const quiet = mode === 'idle-window';
-  let sessions = null; if (quiet) { await sleep(warmMs); sessions = await idle(idleMs / 3, ticks); }
+  let sessions = null; if (quiet) { await sleep(Math.max(warmMs, 32000 - (performance.now() - launched))); sessions = await idle(idleMs / 3, ticks); }
   const board = rendered.panels.board; board.focus(); board.select(rows().findIndex(named));
   await until(() => rendered.screen.focused === board, 'its row');
   input.write('\r');
