@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { BIG_ID, sampleRepository, syntheticProject } from './synthetic-session.mjs';
+import { BIG_ID, REAL, sampleRepository, syntheticProject } from './synthetic-session.mjs';
 import { readTask, saveTask } from '../lib/state.mjs';
 import { viewTask } from '../lib/projects.mjs';
 
@@ -19,8 +19,14 @@ import { viewTask } from '../lib/projects.mjs';
 // - a warm read of the session (nothing changed since the last) takes under 5 ms;
 // - saving one new message writes under 64 KB;
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
-// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
+// - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s;
+// - the window, idle on Sessions, in the chat and on the Agents tab, uses under 2% of a core (the
+//   owner's bar; on his own state on 2026-12-03 it used 4.1 to 5.5%), looks at each session's
+//   folder about once a tick, not at all of its files (it made 7 lstats a session a look), and
+//   takes no lock a tick (its helper tick took one every 2 s, and with it a ps; the schedules'
+//   look takes one every 30 s).
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
+const IDLE_CPU = 2, LSTATS_PER_SESSION = 2, IDLE_LOCKS_PER_MINUTE = 10;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -161,13 +167,13 @@ test('a tick of the peer daemon costs no more at five times the history than 1.5
 
 test('a draw of the window open on the session\'s chat costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
   const runs = await runProcesses();
-  for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.tick)} in the chat (${runs[scale].window.idleTicks.length} draws)`);
+  for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.tick)} in the chat (${runs[scale].window.drawTicks.length} draws)`);
   assert.deepEqual([grows('a draw of the chat', runs[1].window.tick, runs[5].window.tick)].filter(Boolean), []);
 });
 
 test('a draw of the window open on the session\'s Agents tab costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
   const runs = await runProcesses();
-  for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.agents.tick)} in Agents (${runs[scale].window.agents.idleTicks.length} draws)`);
+  for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.agents.tick)} in Agents (${runs[scale].window.agents.drawTicks.length} draws)`);
   assert.deepEqual([grows('a draw of the Agents tab', runs[1].window.agents.tick, runs[5].window.agents.tick)].filter(Boolean), []);
 });
 
@@ -177,6 +183,21 @@ test('the window, the conductor and the peer daemon, idle with nothing changing,
     const { window, conductor, peer } = runs[scale];
     t.diagnostic(`${scale}x idle reads: window ${kb(window.reads)} in the chat and ${kb(window.agents.reads)} in Agents, conductor ${kb(conductor.reads)}, peer daemon ${kb(peer.reads)} (median tick ${ms(peer.tick)}); counted by ${window.counter}`);
     for (const [name, reads] of [['window in the chat', window.reads], ['window in Agents', window.agents.reads], ['conductor', conductor.reads], ['peer daemon', peer.reads]]) if (!(reads < IDLE_READS)) failures.push(`${scale}x: the ${name}, idle, read ${kb(reads)}`);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('the window, idle on Sessions, in the chat and on the Agents tab, uses under 2% of a core, looks at each session about once a tick and takes no lock a tick, at the session\'s size and five times it', { timeout: 600000 }, async t => {
+  const runs = await runProcesses(), failures = [], sessions = REAL.sessions;
+  for (const scale of [1, 5]) {
+    const { window } = runs[scale], phases = [['on Sessions', window.sessions], ['in the chat', window], ['on the Agents tab', window.agents]];
+    for (const [name, phase] of phases) {
+      t.diagnostic(`${scale}x: the window ${name}, idle: ${phase.cpu.toFixed(2)}% of a core, ${phase.lstatsPerTick === null ? '-' : phase.lstatsPerTick.toFixed(0)} lstats a tick (${phase.idleTicks.length} ticks, ${phase.draws} of them draws; ${sessions} sessions), ${phase.locks} locks in ${phase.seconds.toFixed(0)} s`);
+      if (!(phase.cpu < IDLE_CPU)) failures.push(`${scale}x: the window ${name}, idle, used ${phase.cpu.toFixed(2)}% of a core`);
+      if (!(phase.lstatsPerTick < LSTATS_PER_SESSION * sessions)) failures.push(`${scale}x: the window ${name}, idle, made ${phase.lstatsPerTick?.toFixed(0)} lstats a tick for ${sessions} sessions`);
+    }
+    const locks = phases.reduce((sum, [, phase]) => sum + phase.locks, 0) / phases.reduce((sum, [, phase]) => sum + phase.seconds, 0) * 60;
+    if (!(locks < IDLE_LOCKS_PER_MINUTE)) failures.push(`${scale}x: the window, idle, took ${locks.toFixed(1)} locks a minute`);
   }
   assert.deepEqual(failures, []);
 });
