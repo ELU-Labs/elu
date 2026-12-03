@@ -21,12 +21,6 @@ import { viewTask } from '../lib/projects.mjs';
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
-// The bars this release does not meet yet, and where the time goes. Each of these tests still
-// runs and prints its numbers, and its bar stays as it is: it reports as to do, not as a
-// failure, until the code named here is fixed. Then its line goes.
-const NOT_YET = {
-  agents: 'each draw of the Agents tab checks the file of every job the session ever ran (lib/jobs.mjs listJobsKept); about 1.5 times at 5x what it costs at 1x',
-};
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -171,7 +165,7 @@ test('a draw of the window open on the session\'s chat costs no more at five tim
   assert.deepEqual([grows('a draw of the chat', runs[1].window.tick, runs[5].window.tick)].filter(Boolean), []);
 });
 
-test('a draw of the window open on the session\'s Agents tab costs no more at five times the history than 1.5 times what it costs', { timeout: 600000, todo: NOT_YET.agents }, async t => {
+test('a draw of the window open on the session\'s Agents tab costs no more at five times the history than 1.5 times what it costs', { timeout: 600000 }, async t => {
   const runs = await runProcesses();
   for (const scale of [1, 5]) t.diagnostic(`${scale}x: window median draw ${ms(runs[scale].window.agents.tick)} in Agents (${runs[scale].window.agents.idleTicks.length} draws)`);
   assert.deepEqual([grows('a draw of the Agents tab', runs[1].window.agents.tick, runs[5].window.agents.tick)].filter(Boolean), []);

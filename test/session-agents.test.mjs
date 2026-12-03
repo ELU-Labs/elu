@@ -272,8 +272,18 @@ test('a long session: a job that ended is read once and then only looked at, unt
   const settled = rows => rows.filter(row => row.id !== 'job:claude-helper');
   assert.deepEqual(settled(sessionAgents(repo, task)), settled(first));
   assert.deepEqual(read.sort(), ['claude-helper', 'nightly', 'review-helper']); assert.deepEqual(listed, []);
+  // A job whose end and its telling are kept is done: while the jobs folder is as it was, a pass
+  // does not even look at its file, only at the jobs not yet done (2026-12-03: 13,215 lstats a
+  // draw at five times that session's history). Here the folder last changed a minute ago.
+  const old = new Date(Date.now() - 60000); fs.utimesSync(jobs, old, old); sessionAgents(repo, task);
+  const lstatSync = fs.lstatSync, looked = new Set();
+  fs.lstatSync = function (file, ...rest) { if (String(file).endsWith('job.json')) looked.add(path.basename(path.dirname(String(file)))); return lstatSync.call(this, file, ...rest); };
+  t.after(() => { fs.lstatSync = lstatSync; });
+  read = [];
+  try { assert.deepEqual(settled(sessionAgents(repo, task)), settled(first)); } finally { fs.lstatSync = lstatSync; }
+  assert.deepEqual([...looked].sort(), ['claude-helper', 'nightly', 'review-helper']); assert.deepEqual(read.sort(), ['claude-helper', 'nightly', 'review-helper']);
   // One started again under its name is read again, and says what the new one does; one whose
-  // folder is gone is no longer listed.
+  // folder is gone is no longer listed. Either changes the jobs folder.
   fs.rmSync(path.join(jobs, 'step-2900'), { recursive: true });
   job(dir, 'step-2900', { line: "claude -p --output-format stream-json 'Check it again'", by: 'lead', startedAt: new Date().toISOString(), log: [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, said([{ type: 'text', text: 'Checking again' }])] });
   fs.rmSync(path.join(jobs, 'step-2800'), { recursive: true });
