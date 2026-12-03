@@ -49,6 +49,7 @@ import { savePeerPolicy } from '../lib/peer/settings.mjs';
 import { approveTask, currentTask, planFile, proposeTask, reportProgress } from '../lib/plan.mjs';
 import { slotsWith } from '../lib/peer/project-share.mjs';
 import { setBoardOff } from '../lib/peer/shares.mjs';
+import { helperBlockText } from '../lib/remote-helper.mjs';
 
 // A connection as the daemon hands it to a method: admitted, on a build that has remote
 // sessions and shared projects unless said otherwise, recording what is sent to it.
@@ -1319,6 +1320,42 @@ test('a message my other computer sent after a /model message there is said to s
   withHome(devbox.home, () => updateRequest(project.root, model.id, { state: 'running', taskId: '1' }));
   look();
   assert.deepEqual(seen().waiting.map(row => [row.text, row.takes]), [['And the README', 'step']]);
+});
+
+// The model on my other computer asked a question with numbered choices, and he answered it with
+// the number of one. The question and its choices stay in the chat here under the reply that
+// asked them, as they do there, so his "2" still says what it chose. While it still asks, the
+// question shows once, below the reply, as before; the agent here that helps it reads them too.
+test("a question the model asked on my other computer, and its choices, stay under its reply here once he answered", async t => {
+  const { laptop, devbox, project, toHost, hostCtx, viewCtx, viewer } = pair(t), sent = new Date(Date.now() - 120000).toISOString(), at = new Date(Date.now() - 60000).toISOString();
+  const glue = remoteGlue({ facade: { mineRows: () => [], remoteSessions: () => [] }, peerRead: () => null, peerCommand: async () => ({}), chatMessage: ({ title, text }) => `${title}\n${text}`, ink: text => text, colour: false });
+  const asked = { outcome: 'needs_input', summary: 'Updated coupon normalization.', question: 'Which format?', choices: ['Uppercase', 'Lowercase'] };
+  withHome(devbox.home, () => {
+    const repo = chat(project.root, 1, { goal: 'Normalize coupons', state: 'needs_input', messages: [{ at: sent, text: 'Normalize coupons' }], result: asked }), log = path.join(taskDir(repo, '1'), 'lead-1.jsonl');
+    fs.writeFileSync(log, `${JSON.stringify({ type: 'result', structured_output: asked })}\n`);
+    saveTask(repo, { ...readTask(repo, '1'), runs: [{ role: 'lead', vendor: 'claude', session: 'launch-1', at, logFile: log }] });
+    relist();
+  });
+  await withHome(laptop.home, () => listTick(viewCtx));
+  const item = withHome(laptop.home, () => remoteMachines())[0].sessions.find(row => row.title === 'Normalize coupons');
+  await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteWatch', to: devbox.identity.key, ref: item.ref }));
+  let ticks = 0;
+  const push = () => { withHome(devbox.home, () => hostTick(hostCtx, Date.now() + ++ticks)); withHome(laptop.home, () => viewer['elu.remote.events'](toHost.sent.filter(([method]) => method === 'elu.remote.events').at(-1)[1], connection(devbox.identity.key))); };
+  const seen = () => withHome(laptop.home, () => remoteSessions().find(row => row.id === item.id)), shown = () => glue.view(remoteRow(seen(), 'devbox'), 200).replace(/\{\/?bold\}/g, '');
+  push();
+  assert.match(shown(), /Updated coupon normalization\.\n\nWaiting for you\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase/, `the question under the reply:\n${shown()}`);
+  assert.equal(shown().split('Which format?').length, 2, 'once while it asks');
+  // He answers 2, and the next turn there replies.
+  withHome(devbox.home, () => {
+    const repo = repository(project.root), task = readTask(repo, '1'), now = new Date().toISOString(), log = path.join(taskDir(repo, '1'), 'lead-2.jsonl'), done = { outcome: 'done', summary: 'Coupons are lower case now.' };
+    fs.writeFileSync(log, `${JSON.stringify({ type: 'result', structured_output: done })}\n`);
+    saveTask(repo, { ...task, state: 'answered', result: done, messages: [...task.messages, { at: now, text: '2' }], runs: [...task.runs, { role: 'lead', vendor: 'claude', session: 'launch-1', at: now, logFile: log }] });
+  });
+  push();
+  assert.match(shown(), /Updated coupon normalization\.\n\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase\n\n[^\n]*\n2\n\n[^]*Coupons are lower case now\./, `the question kept above his answer:\n${shown()}`);
+  assert.doesNotMatch(shown(), /Waiting for you/);
+  assert.equal(shown().split('Which format?').length, 2, 'once');
+  assert.match(helperBlockText({ name: 'devbox' }, seen()), /Updated coupon normalization\.\n\nWhich format\?\n\n1\. Uppercase\n2\. Lowercase/);
 });
 
 test("a teammate's session there is watched and answered from here by its place, with no watch first", async t => {
