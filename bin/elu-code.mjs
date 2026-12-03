@@ -249,6 +249,8 @@ export async function main(argv = process.argv.slice(2)) {
     if (task.state === 'running') refuse('Wait for the headless run to finish before opening its session.');
     // The adapter names its resume command; a vendor with a private HOME names it in env.
     const adapter = ADAPTERS[session.vendor];
+    // A conversation Claude Code keeps with the folder the session worked in before its project moved is carried to where it works now.
+    adapter?.carrySession?.(session.id, task.worktree);
     const plan = adapter?.interactive?.({ session: session.id, cwd: task.worktree }) ?? { bin: session.vendor, args: session.vendor === 'codex' ? ['resume', session.id] : ['--resume', session.id] };
     const prefix = Object.entries(plan.env ?? {}).map(([key, value]) => `${key}=${quote(value)} `).join('');
     const info = { command: `cd ${quote(task.worktree)} && ${prefix}${plan.bin} ${plan.args.map(quote).join(' ')}`, message: "Opening uses the vendor's interactive CLI and your own approvals. ELU's headless policy does not apply." };

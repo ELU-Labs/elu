@@ -187,3 +187,15 @@ test('a conversation Claude Code no longer has starts again from the chat, and t
   assert.equal(turns(p).slice(next).length, 1);
   assert.ok(turns(p).at(-1).args.includes('--resume'));
 });
+
+test('elu open on a moved project\'s conversation opens its Claude Code conversation where the session works now', { timeout: 120000 }, async t => {
+  const p = conversing(t);
+  const first = await p.controller.ask('What does normalize do?').finished;
+  assert.equal(first.state, 'answered', JSON.stringify(first.error));
+  const session = readTask(p.controller.repo, first.id).sessions.lead.id;
+  const moved = path.join(p.parent, 'renamed app'); fs.renameSync(p.root, moved);
+  const opened = cli(moved, ['open', first.id], p.fake.env);
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr);
+  assert.ok(opened.json.command.includes(session), opened.json.command);
+  assert.equal(fs.existsSync(path.join(kept(p, moved), `${session}.jsonl`)), true);
+});
