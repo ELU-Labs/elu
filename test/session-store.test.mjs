@@ -1,0 +1,219 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { temp } from './helpers.mjs';
+import { changeSettings, lock, readTask, saveTask, taskDir } from '../lib/state.mjs';
+import { BEFORE, forgetSession, listFile } from '../lib/session-store.mjs';
+
+const STATE = fileURLToPath(new URL('../lib/state.mjs', import.meta.url));
+const conversation = (root, extra = {}) => ({ id: '7', kind: 'conversation', base: null, branch: null, worktree: root, goal: 'Long session', state: 'answered', createdAt: '2026-12-01T00:00:00.000Z', runs: [], messages: [], ...extra });
+const message = at => ({ at: new Date(Date.UTC(2026, 11, 1, 0, 0, at)).toISOString(), text: `message ${at} with some words in it, as a chat holds them` });
+const run = at => ({ id: `run-${at}`, role: 'lead', vendor: 'claude', at: new Date(Date.UTC(2026, 11, 1, 0, 0, at)).toISOString(), usage: { costUsd: 0.01 } });
+function setup(t, extra) {
+  const root = temp(t), repo = { root, state: path.join(root, 'state') };
+  return { root, repo, dir: () => taskDir(repo, '7'), task: conversation(root, extra) };
+}
+const lines = file => fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(row => JSON.parse(row));
+// Reads the record as another process would: from disk, with nothing kept from earlier reads.
+function fresh(repo, id = '7') {
+  const out = spawnSync(process.execPath, ['--input-type=module', '-e', `import { readTask } from ${JSON.stringify(STATE)}; process.stdout.write(JSON.stringify(readTask(${JSON.stringify(repo)}, ${JSON.stringify(id)})));`], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout);
+}
+// Saves in another process: change is the body of a function of the task read there.
+function elsewhere(repo, change, id = '7') {
+  const out = spawnSync(process.execPath, ['--input-type=module', '-e', `import { readTask, saveTask } from ${JSON.stringify(STATE)}; const repo = ${JSON.stringify(repo)}; const task = readTask(repo, ${JSON.stringify(id)}); (${change})(task); saveTask(repo, task);`], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+}
+
+test('a session is saved as a small record and a file of lines for each long list, and reads back the same', t => {
+  const s = setup(t, { messages: Array.from({ length: 50 }, (_, at) => message(at)), runs: Array.from({ length: 30 }, (_, at) => run(at)), reviews: [] });
+  saveTask(s.repo, s.task);
+  const record = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.deepEqual(record.messages, []); assert.deepEqual(record.runs, []); assert.deepEqual(record.listFiles, ['runs', 'messages', 'reviews']);
+  assert.equal(lines(listFile(s.dir(), 'messages')).length, 50);
+  assert.deepEqual(readTask(s.repo, '7'), s.task);
+  assert.deepEqual(fresh(s.repo), s.task);
+  // The order of the record's keys is kept.
+  assert.deepEqual(Object.keys(fresh(s.repo)), Object.keys(s.task));
+});
+
+test('a save writes only what changed: one new message is one line, and task.json stays small', t => {
+  const s = setup(t, { messages: Array.from({ length: 2000 }, (_, at) => message(at)), runs: Array.from({ length: 2000 }, (_, at) => run(at)) });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'messages'), before = fs.statSync(file).size, runsBefore = fs.statSync(listFile(s.dir(), 'runs')).size;
+  task.messages.push(message(5000)); task.state = 'running';
+  saveTask(s.repo, task);
+  const added = fs.readFileSync(file, 'utf8').slice(before);
+  assert.deepEqual(added.trim().split('\n').map(row => JSON.parse(row)), [{ n: 2001, v: message(5000) }]);
+  assert.equal(fs.statSync(listFile(s.dir(), 'runs')).size, runsBefore, 'the runs were not written again');
+  assert.ok(fs.statSync(path.join(s.dir(), 'task.json')).size < 1000);
+  const read = fresh(s.repo);
+  assert.equal(read.messages.length, 2001); assert.equal(read.state, 'running'); assert.deepEqual(read.messages.at(-1), message(5000));
+});
+
+test('a change to an item in place, an item taken out and a trimmed list are saved as such', t => {
+  const s = setup(t, { messages: Array.from({ length: 10 }, (_, at) => message(at)), loop: Array.from({ length: 200 }, (_, at) => ({ at: String(at), text: `loop ${at}` })) });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7');
+  Object.assign(task.messages[2], { answeredAt: 'now', carriedOn: true });
+  task.messages.splice(5, 1);
+  task.loop = [...task.loop, { at: '200', text: 'loop 200' }].slice(-200);
+  saveTask(s.repo, task);
+  const read = fresh(s.repo);
+  assert.equal(read.messages.length, 9); assert.equal(read.messages[2].answeredAt, 'now'); assert.equal(read.messages.some(row => row.text === message(5).text), false);
+  assert.equal(read.loop.length, 200); assert.equal(read.loop[0].text, 'loop 1'); assert.equal(read.loop.at(-1).text, 'loop 200');
+  assert.deepEqual(read, JSON.parse(JSON.stringify(task)));
+});
+
+test('a list file is written again whole once more of its lines are changes than items', t => {
+  const s = setup(t, { runs: [run(1), run(2)] });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'runs'), first = fs.statSync(file).ino;
+  for (let at = 0; at < 70; at++) { task.runs[1].usage = { costUsd: at }; saveTask(s.repo, task); }
+  assert.notEqual(fs.statSync(file).ino, first, 'written again');
+  assert.ok(lines(file).length < 10);
+  assert.equal(fresh(s.repo).runs[1].usage.costUsd, 69);
+});
+
+test('a read reads only what was added since this process read it', t => {
+  const s = setup(t, { messages: Array.from({ length: 500 }, (_, at) => message(at)) });
+  saveTask(s.repo, s.task);
+  assert.equal(readTask(s.repo, '7').messages.length, 500);
+  const file = listFile(s.dir(), 'messages'), size = fs.statSync(file).size;
+  elsewhere(s.repo, 'task => { task.messages.push({ at: "x", text: "from another process" }); }');
+  const reads = [], real = fs.readSync;
+  t.mock.method(fs, 'readSync', function (fd, buffer, offset, length, position) { reads.push({ length, position }); return real.call(this, fd, buffer, offset, length, position); });
+  const read = readTask(s.repo, '7');
+  assert.equal(read.messages.length, 501); assert.equal(read.messages.at(-1).text, 'from another process');
+  assert.ok(reads.length > 0 && reads.every(row => row.position >= size), `read from ${size} on: ${JSON.stringify(reads)}`);
+  // Nothing changed: nothing is read.
+  reads.length = 0; readTask(s.repo, '7'); assert.equal(reads.length, 0);
+});
+
+test('two processes changing different things never undo each other', t => {
+  const s = setup(t, { messages: [message(1)], runs: [run(1)] });
+  saveTask(s.repo, s.task);
+  const mine = readTask(s.repo, '7');
+  // Another process sets a spending limit and the turn's reply lands meanwhile.
+  elsewhere(s.repo, 'task => { task.budgetUsd = 5; }');
+  mine.messages.push(message(2)); mine.runs.push(run(2)); mine.state = 'answered'; mine.result = { summary: 'Done.' };
+  saveTask(s.repo, mine);
+  elsewhere(s.repo, 'task => { task.messages.push({ at: "z", text: "a teammate\'s message" }); }');
+  mine.state = 'idle'; saveTask(s.repo, mine);
+  const read = fresh(s.repo);
+  assert.equal(read.budgetUsd, 5); assert.equal(read.state, 'idle'); assert.deepEqual(read.result, { summary: 'Done.' });
+  assert.deepEqual(read.messages.map(row => row.text), [message(1).text, message(2).text, 'a teammate\'s message']);
+  assert.equal(read.runs.length, 2);
+});
+
+// changeSettings reads the record, then takes the session: a turn that saved its reply and let
+// go of the session in between kept its reply, and the session reads as answered.
+test('a setting changed just as a turn ends keeps the turn\'s reply', t => {
+  const s = setup(t, { state: 'running', messages: [message(1)], runs: [run(1)] });
+  saveTask(s.repo, s.task);
+  const turn = readTask(s.repo, '7'), release = lock(s.repo, 'task-7');
+  changeSettings(s.repo, '7', task => {
+    // The turn ends between the read and the lock: its last save, then it lets go.
+    turn.runs.push(run(2)); turn.messages.push({ at: 'r', text: 'The reply.' }); turn.state = 'answered'; turn.result = { summary: 'DET' };
+    saveTask(s.repo, turn); release();
+    task.budgetUsd = 5;
+  });
+  const read = fresh(s.repo);
+  assert.equal(read.state, 'answered'); assert.equal(read.result.summary, 'DET'); assert.equal(read.runs.length, 2); assert.equal(read.messages.at(-1).text, 'The reply.');
+  assert.equal(read.budgetUsd, 5);
+});
+
+test('a record an earlier ELU saved whole reads as before, and its first save writes it in lines', t => {
+  const s = setup(t, { messages: Array.from({ length: 300 }, (_, at) => message(at)), runs: Array.from({ length: 300 }, (_, at) => run(at)), reviews: [{ at: '1', text: 'ok' }] });
+  fs.mkdirSync(s.dir(), { recursive: true }); fs.writeFileSync(path.join(s.dir(), 'task.json'), JSON.stringify(s.task));
+  assert.deepEqual(readTask(s.repo, '7'), s.task);
+  const task = readTask(s.repo, '7'); task.messages.push(message(900)); task.state = 'running';
+  saveTask(s.repo, task);
+  const record = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.deepEqual(record.messages, []); assert.ok(Array.isArray(record.listFiles));
+  assert.equal(fs.existsSync(path.join(s.dir(), BEFORE)), false, 'the whole record is removed once the new one reads back the same');
+  assert.deepEqual(fresh(s.repo), JSON.parse(JSON.stringify(task)));
+});
+
+test('a whole record is not written in lines while another process holds the session', t => {
+  const s = setup(t, { messages: [message(1)] });
+  fs.mkdirSync(s.dir(), { recursive: true }); fs.writeFileSync(path.join(s.dir(), 'task.json'), JSON.stringify(s.task));
+  // Another live process (this test) holds the session; the save is made in a process of its own.
+  const release = lock(s.repo, 'task-7');
+  elsewhere(s.repo, 'task => { task.messages.push({ at: "2", text: "two" }); }');
+  const record = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.equal(record.listFiles, undefined); assert.equal(record.messages.length, 2);
+  release();
+  elsewhere(s.repo, 'task => { task.state = "idle"; }');
+  const after = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.deepEqual(after.messages, []); assert.equal(fresh(s.repo).messages.length, 2);
+});
+
+test('what an earlier ELU adds to a record in lines and saves is taken into the lists, once', t => {
+  const s = setup(t, { messages: [message(1), message(2)] });
+  saveTask(s.repo, s.task);
+  const file = path.join(s.dir(), 'task.json'), older = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // An earlier ELU reads empty lists, adds to one and saves the record whole, as it does.
+  older.messages.push({ at: '3', text: 'added by an earlier ELU' }); older.state = 'answered';
+  fs.writeFileSync(file, JSON.stringify(older));
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, message(2).text, 'added by an earlier ELU']);
+  const task = readTask(s.repo, '7'); task.messages.push({ at: '4', text: 'four' }); saveTask(s.repo, task);
+  // It saves again what it holds, with one more.
+  older.messages.push({ at: '5', text: 'five' }); fs.writeFileSync(file, JSON.stringify(older));
+  forgetSession(s.dir());
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, message(2).text, 'added by an earlier ELU', 'four', 'five']);
+  assert.equal(fresh(s.repo).state, 'answered');
+});
+
+test('a record built anew replaces the fields saved, and keeps the messages others added to the lists it came from', t => {
+  const s = setup(t, { messages: [message(1)], runs: [run(1)], budgetUsd: null, autoSessions: { a: 1 } });
+  saveTask(s.repo, s.task);
+  const conversation = readTask(s.repo, '7');
+  elsewhere(s.repo, 'task => { task.messages.push({ at: "t", text: "meanwhile" }); }');
+  const edit = { id: '7', base: 'a'.repeat(40), branch: 'feat/task-7', worktree: '/w', goal: 'Edit', state: 'running', runs: conversation.runs, messages: conversation.messages, reviews: [], responses: [] };
+  // readTask would refuse an editing record placed nowhere real: the files are what is checked.
+  saveTask(s.repo, edit);
+  const record = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.equal(record.kind, undefined); assert.equal(record.autoSessions, undefined); assert.equal(record.goal, 'Edit');
+  assert.deepEqual(lines(listFile(s.dir(), 'messages')).map(row => row.v.text), [message(1).text, 'meanwhile']);
+});
+
+// A full disk refuses task.json after the lines went in: the lines are taken off again, so no
+// reader sees a message the record never saved, and the next save writes it once.
+// A record saved as a copy with a change, then saved itself as it was read, is back as it was
+// read: the copy's save was its own.
+test('a session saved as a changed copy and then as it was read is back as it was', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const before = readTask(s.repo, '7');
+  saveTask(s.repo, { ...before, state: 'running', activeRole: 'lead' });
+  assert.equal(fresh(s.repo).state, 'running');
+  before.messages.push(message(2));
+  saveTask(s.repo, before);
+  const now = fresh(s.repo);
+  assert.equal(now.state, 'answered'); assert.equal(now.activeRole, undefined);
+  assert.deepEqual(now.messages.map(row => row.text), [message(1).text, message(2).text]);
+  // Another process's change since stays: only what this one changed is set back.
+  elsewhere(s.repo, 'task => { task.budgetUsd = 3; }');
+  saveTask(s.repo, { ...before, state: 'running' }); saveTask(s.repo, before);
+  assert.deepEqual([fresh(s.repo).state, fresh(s.repo).budgetUsd], ['answered', 3]);
+});
+
+test('a save a full disk refuses leaves no line of it behind, and the next save writes it once', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'messages'), size = fs.statSync(file).size;
+  task.messages.push(message(2));
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (target, ...rest) { if (String(target).includes('task.json')) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return real.call(this, target, ...rest); });
+  assert.throws(() => saveTask(s.repo, task), /ENOSPC/);
+  t.mock.restoreAll();
+  assert.equal(fs.statSync(file).size, size);
+  assert.equal(fresh(s.repo).messages.length, 1);
+  saveTask(s.repo, task);
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, message(2).text]);
+});

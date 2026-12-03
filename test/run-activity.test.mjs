@@ -366,6 +366,30 @@ test('a turn that ended with no reply stays where it happened: before the messag
   assert.deepEqual(runsOfEntries([first], [run('lead', 1, 2, { stopped: true })]).after, []);
 });
 
+// A quick follow-up: the owner's next message came within a second of the reply, and its turn
+// ended soon after. Each reply owns the turn that wrote it; the next turn's steps are never
+// folded under the reply before it. A message the running turn read (during) or answered beside
+// it (beside) started no turn: the run that ended after it is still the reply's.
+test('a quick second turn has its own steps: a run that ended after the next message is that message\'s turn\'s', () => {
+  const at = (seconds, ms = 0) => new Date(Date.UTC(2026, 11, 3, 4, 6, seconds, ms)).toISOString(), run = (start, end, key) => ({ role: 'lead', startedAt: start, at: end, key });
+  const first = run(at(36, 100), at(37, 334), 'run1.log'), second = run(at(38, 100), at(38, 332), 'run2.log');
+  const asked = { role: 'You', at: at(36, 100), text: 'What is in the repo' }, reply = { role: 'Opus', lead: true, at: at(37, 334), text: 'Quick answer.' };
+  const again = { role: 'You', at: at(38, 50), text: 'And again' }, answer = { role: 'Opus', lead: true, at: at(38, 332), text: 'Quick answer.' };
+  const { owned, left } = runsOfEntries([asked, reply, again, answer], [first, second]);
+  assert.deepEqual(owned.get(reply), [first]); assert.deepEqual(owned.get(answer), [second]); assert.deepEqual(left, []);
+  assert.equal(runSeconds(owned.get(reply)), 1);
+  // Sent more than five seconds later, as before.
+  const later = { ...again, at: at(44) }, laterAnswer = { ...answer, at: at(45) }, third = run(at(44, 100), at(45), 'run3.log');
+  const apart = runsOfEntries([asked, reply, later, laterAnswer], [first, third]);
+  assert.deepEqual(apart.owned.get(reply), [first]); assert.deepEqual(apart.owned.get(laterAnswer), [third]);
+  // The reply is noted a moment before its run ends; a message the turn read or one answered beside it in that moment starts no turn.
+  const early = { ...reply, at: at(37, 200) };
+  for (const extra of [{ during: true }, { beside: true }]) {
+    const read = { ...again, at: at(37, 250), ...extra }, placed = runsOfEntries([asked, early, read], [first]);
+    assert.deepEqual(placed.owned.get(early), [first], JSON.stringify(extra));
+  }
+});
+
 // With every turn's steps open (ctrl+o) the chat draws them all on every redraw, about three
 // times a second while a turn works: 60 turns of 88 steps took about 60 ms a draw, every row
 // wrapped and inked again with nothing changed. The rows are counted here by the text

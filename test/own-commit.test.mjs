@@ -176,7 +176,7 @@ test('a session an earlier version left stopped on its own commit reads as finis
   const saved = raw(f, done.id);
   assert.equal(saved.error, null); assert.equal(saved.state, 'unverified'); assert.equal(saved.commit, head);
   assert.equal(currentTask(f.repo, done.id).state, 'approved', 'its Task waits for his check');
-  assert.equal(f.turns(), turns, 'no turn ran'); assert.equal(saved.messages.length, done.messages.length, 'and no message was added');
+  assert.equal(f.turns(), turns, 'no turn ran'); assert.equal(readTask(f.repo, done.id).messages.length, done.messages.length, 'and no message was added');
   assert.equal(settleFinished(f.repo, done.id), false, 'settled once');
   // One that was saved as blocked for the same reason heals the same way.
   asSavedBefore(f, done.id, 'blocked');

@@ -18,6 +18,7 @@ import { liveTask } from './peer-helpers.mjs';
 import { KEEP_GOING_LINE, KEEP_GOING_TEXT, eluLine, sentByElu } from '../lib/elu-sent.mjs';
 import { stopLongWork } from '../lib/long-work.mjs';
 import { IDLE_MS, KEEP_OFF, KEEP_ON, STOPPED_LINE, expectKeepGoing, keepGoingStop, keepGoingWaits, keepsGoing, lookKeepGoing, readKeepGoing, setKeepGoing, standing } from '../lib/keep-going.mjs';
+import { forgetSession } from '../lib/session-store.mjs';
 
 // Keep going until the goal is met (docs/jobs.md): a session whose approved Task has
 // objectives not all met, with nothing running and nothing it waits on the owner for, is
@@ -161,6 +162,8 @@ test('after a few idle minutes ELU sends its working agent one message, with no 
 test('the check reads a working session\'s record once while it is unchanged, and again once its turn has ended', { timeout: 90000 }, async t => {
   const f = setup(t); f.look({ now: f.first });
   f.chat(1, { state: 'running' });
+  // As a process that has not read it yet (this one read it as it saved it).
+  forgetSession(path.join(f.repo.state, 'tasks', '1'));
   const file = path.join(f.repo.state, 'tasks', '1', 'task.json'), read = t.mock.method(fs, 'readFileSync');
   const reads = () => read.mock.calls.filter(call => call.arguments[0] === file).length;
   for (let look = 0; look < 3; look++) assert.deepEqual(f.look(), { pending: 0, sent: 0, stopped: 0 });
