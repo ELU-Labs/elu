@@ -1485,6 +1485,28 @@ function editableThere({ edit = true, state = 'answered', title = 'Make coupons 
   };
   return { listed, machines, answer };
 }
+// A note under a computer's heading in Sessions that is longer than the bar takes as many rows
+// as it wraps to: none of it is cut ("Update ELU on sara-box to"), at 80, 100, 120 and 200
+// columns, and each of its rows fits the bar's row.
+test('a note under a computer\'s heading in Sessions shows whole, wrapped to the bar, at every width', async t => {
+  const { machines, answer } = editableThere(), p = project(later(t)); environment(t, p.parent);
+  machines[0].older = true;
+  const peer = fakePeer({ items: [], sharing: [SARA], machines, repoId: SHOP_REPO, answer }), v = await view(t, { repo: repository(p.root), dashboard: true, peer, columns: 80, rows: 24 });
+  const board = v.panels.board, note = 'Update ELU on sara-box to see its sessions here.';
+  for (const [columns, rows] of [[80, 24], [100, 30], [120, 40], [200, 50]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && board.items.map(plainItem).some(row => /^ ?ON SARA-BOX/.test(row)), `the heading of sara-box at ${columns}`);
+    await until(() => { const items = board.items.map(plainItem), at = items.findIndex(row => row.startsWith(' Update ELU')); return at >= 0 && items.slice(at).map(row => row.trim()).join(' ').startsWith(note); }, `the whole note at ${columns}`, 4000)
+      .catch(error => { throw new Error(`${error.message}:\n${board.items.map(plainItem).join('\n')}`); });
+    const items = board.items.map(plainItem), at = items.findIndex(row => row.startsWith(' Update ELU')), width = board.width - 1;
+    assert.ok(items.every(row => row.trimEnd().length < width), `every row fits the bar at ${columns}:\n${items.join('\n')}`);
+    // As drawn: the screen shows each of its rows.
+    v.current.screen.render();
+    const screen = v.lines().map(line => line.slice(board.aleft, board.aleft + board.width));
+    for (const row of items.slice(at).filter(row => row.trim() && note.includes(row.trim()))) assert.ok(screen.some(line => line.includes(row.trim())), `"${row.trim()}" on the screen at ${columns}`);
+  }
+});
+
 test('/rename and /archive over a session on my other computer rename and archive it there, never "Open a session"; /rename alone opens the same field', async t => {
   const { listed, machines, answer } = editableThere(), p = project(later(t)); environment(t, p.parent);
   const peer = fakePeer({ items: [], sharing: [SARA], machines, repoId: SHOP_REPO, answer }), v = await view(t, { repo: repository(p.root), dashboard: true, peer });
