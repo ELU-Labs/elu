@@ -17,10 +17,12 @@ import { viewTask } from '../lib/projects.mjs';
 // These tests make a session shaped like that one (test/synthetic-session.mjs), at its size (1x)
 // and five times its history (5x), and hold what must not grow with history:
 // - a warm read of the session (nothing changed since the last) takes under 5 ms;
-// - saving one new message writes under 64 KB;
+// - saving one new message writes about one message, under 4 KB, and no more at 5x than 1.5 times
+//   what it writes at 1x: nothing that grows with history is written again (the record held the
+//   reviews of 30 pull requests and the owner's decisions, which a save wrote whole until 0.1.67);
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
-const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
+const WARM_READ_MS = 5, SAVE_BYTES = 4 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -95,7 +97,7 @@ test('a warm read of a long session takes under 5 ms, at its size and five times
   assert.deepEqual(failures, []);
 });
 
-test('saving one new message to a long session writes under 64 KB, at its size and five times it', { timeout: 600000 }, t => {
+test('saving one new message to a long session writes under 4 KB, the same at its size and five times it', { timeout: 600000 }, t => {
   const failures = [];
   for (const scale of [1, 5]) {
     const read = readAndSave(scale);
@@ -103,6 +105,8 @@ test('saving one new message to a long session writes under 64 KB, at its size a
     assert.ok(read.saved, `${scale}x: the message is saved`);
     if (!(read.bytes < SAVE_BYTES)) failures.push(`${scale}x: saving one new message wrote ${read.bytes} bytes`);
   }
+  const one = readAndSave(1).bytes, five = readAndSave(5).bytes;
+  if (!(five <= GROWTH * one)) failures.push(`saving one new message wrote ${five} bytes at 5x against ${one} at 1x`);
   assert.deepEqual(failures, []);
 });
 
