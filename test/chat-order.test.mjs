@@ -507,6 +507,28 @@ test('the Changes tab of a session here counts a commit made in its folder betwe
   assert.equal(changes.hidden, true, 'its Changes were never opened');
 });
 
+// Its bots' reviews beside its turns join its record as runs, most of a busy session's runs, and
+// change nothing in its folder: the tab is not read again for them, only when a run that can
+// change its folder ends.
+test('the Changes tab of a session here is not read again when its bots\' reviews join its record, and is when a run of its own ends', { timeout: 60000 }, async t => {
+  const p = start(t), repo = localSession(p, { state: 'answered', replies: [[9, 'It is fixed.']] }), worktree = readTask(repo, '4').worktree, dir = taskDir(repo, '4');
+  const v = await view(p, { columns: 140, rows: 50, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { sessionTabs, changes } = v.panels, tab = () => sessionTabs.getText().trim();
+  await until(() => tab() === 'Chat   Changes 1', `its one changed file: "${tab()}"`);
+  fs.writeFileSync(path.join(worktree, 'src', 'extra.mjs'), 'export const extra = 1;\n');
+  // Two of its bots review a pull request of its, and their runs join its record.
+  const reviews = ['pair', 'advisor'].map(name => { const logFile = path.join(dir, `bot-${name}-review.log`); logged(logFile, []); return { role: `bot:${name}`, vendor: 'claude', logFile, code: 0, startedAt: ago(0.5), at: ago(0.4), pullReview: true }; });
+  saveTask(repo, { ...readTask(repo, '4'), runs: [...readTask(repo, '4').runs, ...reviews] });
+  await pause(1200); v.current.screen.emit('resize');
+  await pause(1200); assert.equal(tab(), 'Chat   Changes 1', 'its bots\' reviews do not read the count again');
+  // A run of the model ends, and its state stays the same: read again.
+  const logFile = path.join(dir, 'lead-2.log'); logged(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'result', structured_output: { outcome: 'done', summary: 'The extra file is in.' } }]);
+  saveTask(repo, { ...readTask(repo, '4'), runs: [...readTask(repo, '4').runs, { role: 'lead', vendor: 'claude', logFile, code: 0, startedAt: ago(0.3), at: ago(0.2) }] });
+  await until(() => tab() === 'Chat   Changes 2', `counted again when a run of its own ended: "${tab()}"`);
+  assert.equal(changes.hidden, true, 'its Changes were never opened');
+});
+
 // A chat reads in time order, a message that still waits included: one sent days ago that
 // waits for a yes, or did not run, sits where it was sent, above the replies that came after
 // it, never under them. Only what was sent after the last reply ends the chat.

@@ -155,6 +155,21 @@ test('after a few idle minutes ELU sends its working agent one message, with no 
   assert.equal(f.sent[1].options.continuationTaskId, '1');
 });
 
+// A long session's record runs to tens of MB and the check looks every 20 s: while a turn works
+// and its record does not change, the record is read once. The turn ends with a save, and the
+// next look reads it.
+test('the check reads a working session\'s record once while it is unchanged, and again once its turn has ended', { timeout: 90000 }, async t => {
+  const f = setup(t); f.look({ now: f.first });
+  f.chat(1, { state: 'running' });
+  const file = path.join(f.repo.state, 'tasks', '1', 'task.json'), read = t.mock.method(fs, 'readFileSync');
+  const reads = () => read.mock.calls.filter(call => call.arguments[0] === file).length;
+  for (let look = 0; look < 3; look++) assert.deepEqual(f.look(), { pending: 0, sent: 0, stopped: 0 });
+  assert.equal(reads(), 1, 'three looks while it works read it once');
+  turn(f, 1); const before = reads();
+  assert.deepEqual(f.look(), { pending: 1, sent: 0, stopped: 0 }, 'its turn has ended: it waits its idle minutes');
+  assert.equal(reads(), before + 1);
+});
+
 test('no token loop: after two turns ELU started in a row with no progress it stops starting the session, which then waits for the owner and says why; his next message starts it again', { timeout: 90000 }, async t => {
   const f = setup(t); f.look({ now: f.first });
   f.chat(1); const later = minutes => Date.now() + minutes * MINUTE;
