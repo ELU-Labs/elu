@@ -313,3 +313,17 @@ test('a list file written again under the same file number is read again whole',
   record.state = 'idle'; fs.writeFileSync(`${file}.next`, JSON.stringify(record)); fs.renameSync(`${file}.next`, file);
   assert.deepEqual(readTask(s.repo, '7').messages.map(row => row.text), ['written again, and longer than it was'.repeat(8), 'three', 'four']);
 });
+
+// Where there are no hard links (some shared and removable disks), the list as it was is kept as
+// a copy while it is written again whole: the save goes through.
+test('a list file is written again whole on a file system without hard links', t => {
+  const s = setup(t, { runs: [run(1), run(2)] });
+  saveTask(s.repo, s.task);
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('EPERM: operation not permitted, link'), { code: 'EPERM' }); });
+  const task = readTask(s.repo, '7'), file = listFile(s.dir(), 'runs'), first = fs.statSync(file).ino;
+  for (let at = 0; at < 70; at++) { task.runs[1].usage = { costUsd: at }; saveTask(s.repo, task); }
+  t.mock.restoreAll();
+  assert.notEqual(fs.statSync(file).ino, first, 'written again');
+  assert.equal(fs.existsSync(`${file}.prev`), false);
+  assert.equal(fresh(s.repo).runs[1].usage.costUsd, 69);
+});
