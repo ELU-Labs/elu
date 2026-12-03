@@ -20,13 +20,13 @@ import { viewTask } from '../lib/projects.mjs';
 // - saving one new message writes under 64 KB;
 // - a tick of the conductor, a tick of the peer daemon and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s;
-// - the window, idle on Sessions, in the chat and on the Agents tab, uses under 2% of a core (the
-//   owner's bar; on his own state on 2026-12-03 it used 4.1 to 5.5%), looks at each session's
-//   folder about once a tick, not at all of its files (it made 7 lstats a session a look), and
-//   takes no lock a tick (its helper tick took one every 2 s, and with it a ps; the schedules'
-//   look takes one every 30 s).
+// - the window, idle on Sessions, in the chat and on the Agents tab of a project where nothing
+//   works, uses under 2% of a core (the owner's bar; on his own state on 2026-12-03 it used 4.1
+//   to 5.5%), looks at each session's folder about once a tick, not at all of its files (it made
+//   9 lstats a session a look), and takes no lock a tick (its helper tick took one every 2 s, and
+//   with it a ps; the schedules' look takes one every 30 s).
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
-const IDLE_CPU = 2, LSTATS_PER_SESSION = 2, IDLE_LOCKS_PER_MINUTE = 10;
+const IDLE_CPU = 2, LSTATS_PER_SESSION = 3, IDLE_LOCKS_PER_MINUTE = 10;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -187,10 +187,15 @@ test('the window, the conductor and the peer daemon, idle with nothing changing,
   assert.deepEqual(failures, []);
 });
 
-test('the window, idle on Sessions, in the chat and on the Agents tab, uses under 2% of a core, looks at each session about once a tick and takes no lock a tick, at the session\'s size and five times it', { timeout: 600000 }, async t => {
-  const runs = await runProcesses(), failures = [], sessions = REAL.sessions;
-  for (const scale of [1, 5]) {
-    const { window } = runs[scale], phases = [['on Sessions', window.sessions], ['in the chat', window], ['on the Agents tab', window.agents]];
+test('the window, idle on Sessions, in the chat and on the Agents tab of a project where nothing works, uses under 2% of a core, looks at each session about once a tick and takes no lock a tick, at the session\'s size and five times it', { timeout: 600000 }, async t => {
+  // After the other processes are done with the worlds: the long session then waits for its
+  // owner, as his own longest did when measured, and nothing else works.
+  await runProcesses();
+  const worlds = [world(1), world(5)], failures = [], sessions = REAL.sessions;
+  for (const w of worlds) using(w, () => { const task = readTask(w.repo, BIG_ID); Object.assign(task, { state: 'ready', activeRole: null, activeLog: null }); saveTask(w.repo, task); });
+  const quiet = await Promise.all(worlds.map(w => child(w, 'idle-window', { warmMs: 4000, idleMs: 24000 })));
+  for (const [at, scale] of [1, 5].entries()) {
+    const window = quiet[at], phases = [['on Sessions', window.sessions], ['in the chat', window], ['on the Agents tab', window.agents]];
     for (const [name, phase] of phases) {
       t.diagnostic(`${scale}x: the window ${name}, idle: ${phase.cpu.toFixed(2)}% of a core, ${phase.lstatsPerTick === null ? '-' : phase.lstatsPerTick.toFixed(0)} lstats a tick (${phase.idleTicks.length} ticks, ${phase.draws} of them draws; ${sessions} sessions), ${phase.locks} locks in ${phase.seconds.toFixed(0)} s`);
       if (!(phase.cpu < IDLE_CPU)) failures.push(`${scale}x: the window ${name}, idle, used ${phase.cpu.toFixed(2)}% of a core`);

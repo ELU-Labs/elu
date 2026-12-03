@@ -6,7 +6,7 @@
 // on disk, and prints one line: SPEED {"reads": bytes read per second while idle, "ticks": how
 // long each of its ticks took, in ms, ...}.
 //
-//   node test/speed-child.mjs window|conductor|peer <project root> <session id> <warmMs> <idleMs>
+//   node test/speed-child.mjs window|idle-window|conductor|peer <project root> <session id> <warmMs> <idleMs>
 //
 // The environment names the state (XDG_CONFIG_HOME, XDG_DATA_HOME, HOME).
 import fs from 'node:fs';
@@ -69,7 +69,7 @@ const [mode, root, id, warmText, idleText] = process.argv.slice(2), warmMs = Num
 const { repository } = await import('../lib/git.mjs');
 const repo = repository(root);
 
-if (mode === 'window') {
+if (mode === 'window' || mode === 'idle-window') {
   let renders = 0;
   const ticks = timeTicks([350, 1050], () => renders);
   const { launchTerminal } = await import('../lib/terminal.mjs');
@@ -86,9 +86,10 @@ if (mode === 'window') {
   const rows = () => rendered.panels.board.items.map(item => item.getText());
   const { BIG_TITLE } = await import('./synthetic-session.mjs'), named = row => row.includes(BIG_TITLE);
   await until(() => rendered.view === 'tasks' && rows().some(named), () => `the long session in Sessions, not in ${JSON.stringify(rows().slice(0, 8))} (${rendered.view})`);
-  // Sessions, idle, before the session is opened.
-  await sleep(warmMs);
-  const sessions = await idle(idleMs / 3, ticks);
+  // idle-window: a project where nothing works (the session waits for its owner), each view only
+  // idle, Sessions first, before the session is opened.
+  const quiet = mode === 'idle-window';
+  let sessions = null; if (quiet) { await sleep(warmMs); sessions = await idle(idleMs / 3, ticks); }
   const board = rendered.panels.board; board.focus(); board.select(rows().findIndex(named));
   await until(() => rendered.screen.focused === board, 'its row');
   input.write('\r');
@@ -96,11 +97,11 @@ if (mode === 'window') {
   await sleep(warmMs);
   // Its chat, then its Agents tab (Ctrl+A), each idle for a third of the idle time, then drawn
   // for a quarter of it.
-  const chat = await idle(idleMs / 3, ticks), chatDraws = await draws(idleMs / 4, ticks), shown = rendered.panels.chat.getText().length;
+  const chat = await idle(idleMs / 3, ticks), chatDraws = quiet ? [] : await draws(idleMs / 4, ticks), shown = rendered.panels.chat.getText().length;
   input.write('\x01'); await until(() => rendered.sessionView === 'agents', 'its Agents tab');
   await sleep(Math.min(warmMs, 2000));
-  const agents = await idle(idleMs / 3, ticks), agentsDraws = await draws(idleMs / 4, ticks);
-  say({ mode, ...chat, drawTicks: chatDraws, tick: median(chatDraws), shown, agents: { ...agents, drawTicks: agentsDraws, tick: median(agentsDraws), rows: rendered.panels.agents.getText().split('\n').length }, sessions: { ...sessions, tick: median(sessions.idleTicks) } });
+  const agents = await idle(idleMs / 3, ticks), agentsDraws = quiet ? [] : await draws(idleMs / 4, ticks);
+  say({ mode, ...chat, drawTicks: chatDraws, tick: median(chatDraws), shown, agents: { ...agents, drawTicks: agentsDraws, tick: median(agentsDraws), rows: rendered.panels.agents.getText().split('\n').length }, ...(sessions ? { sessions: { ...sessions, tick: median(sessions.idleTicks) } } : {}) });
   process.exit(0);
 }
 
