@@ -24,6 +24,7 @@ import { proposeTask, approveTask as approvePlan, reportProgress, finishTask, re
 import { clockTime } from '../lib/terminal-plan.mjs';
 import { columns } from '../lib/width.mjs';
 import { saveTask, readTask, taskDir, taskTitle, setTitle, lock, tasks } from '../lib/state.mjs';
+import { endJobs, jobsDir, startJob } from '../lib/jobs.mjs';
 import { updateTask as updateOwnerTask } from '../lib/owner-decisions.mjs';
 import { closeWindow, eluWindow, processIdentity, processRecord } from '../lib/process.mjs';
 import { activeLogin, finishLogin, listLogins, newLogin } from '../lib/logins.mjs';
@@ -3920,8 +3921,9 @@ test('a long working turn shows only its newest step; the steps before fold into
 
 // He opens a working turn and pages up to read it while his message waits under it. The turn
 // grows, and its line counts more earlier steps: the lines he reads stay where they are, as
-// they did when every step showed, and the chat never jumps to his message.
-test('an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it', { timeout: 60000 }, async t => {
+// they did when every step showed, and the chat never jumps to his message. A long job of the
+// session that still runs, whose line shows above the turn, changes none of that.
+for (const job of [false, true]) test(`an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it${job ? ' and a long job running' : ''}`, { timeout: 60000 }, async t => {
   const gate = path.join(temp(t), 'gate'), last = path.join(temp(t), 'last');
   const p = setup(t, 'many', { intent: 'answer', gate, many: { rounds: 7, more: 3, gate: last } });
   saveBot({ name: 'sec', vendor: 'claude', instructions: 'Review the change for leaked secrets.' });
@@ -3930,6 +3932,12 @@ test('an opened working turn keeps the lines the owner reads while it grows, wit
   const top = () => bare(chat._clines?.[chat.childBase]), lineOf = pattern => (chat._clines ?? []).findIndex(line => pattern.test(bare(line)));
   await send(v, 'Why do lower case coupons fail?');
   await until(() => /▸ 13 earlier steps · ctrl\+o shows all ● Run: npm test -- --grep round-7/.test(flat()), 'round 7 runs', 15000);
+  if (job) {
+    const session = projectSnapshot(p.repo).tasks[0];
+    resources(t).files.push(() => { try { endJobs(jobsDir(p.repo, session.id), { by: 'delete' }); } catch { /* None started. */ } });
+    await startJob({ repo: p.repo, task: readTask(p.repo, session.id), root: p.root, name: 'nightly-gates', command: ['sleep 300'], mode: 'full' });
+    await until(() => /1 job running · nightly-gates[^]*Opus is working/.test(flat()), 'the job\'s line above the turn');
+  }
   await send(v, '@sec Check the refund path');
   await until(() => /Opus is working[^]*Check the refund path/.test(chat.getText()), 'his message waits under the turn');
   v.input.write('\x0f'); await until(() => /▾ 13 earlier steps · ctrl\+o hides them/.test(flat()) && chat.getScrollPerc(true) === 100, 'opened, at the end of the chat');
