@@ -24,6 +24,7 @@ import { proposeTask, approveTask as approvePlan, reportProgress, finishTask, re
 import { clockTime } from '../lib/terminal-plan.mjs';
 import { columns } from '../lib/width.mjs';
 import { saveTask, readTask, taskDir, taskTitle, setTitle, lock, tasks } from '../lib/state.mjs';
+import { endJobs, jobsDir, startJob } from '../lib/jobs.mjs';
 import { updateTask as updateOwnerTask } from '../lib/owner-decisions.mjs';
 import { closeWindow, eluWindow, processIdentity, processRecord } from '../lib/process.mjs';
 import { activeLogin, finishLogin, listLogins, newLogin } from '../lib/logins.mjs';
@@ -3117,6 +3118,23 @@ test("a standup answered while the model waits leaves its question where it was,
   assert.ok(chat.indexOf('is waiting for you') < chat.indexOf('Which format?') && chat.indexOf('Which format?') < chat.indexOf('You ask: standup'), 'the question stays above the standup');
 });
 
+// He answers the model's question with the number of a choice. The question and its choices stay
+// in the chat under the reply that asked them, so "2" still says what it chose.
+test("a model's question and its numbered choices stay in the chat once he answers", async t => {
+  const p = setup(t, 'question'), v = await view(t, { repo: p.repo }), chat = () => v.current.panels.chat.getText().replace(/[┃\s]+/g, ' ');
+  await send(v, 'Which format do you suggest');
+  await until(() => projectSnapshot(p.repo).tasks[0]?.state === 'needs_input', 'lead question');
+  await until(() => /is waiting for you[^]*Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase/.test(chat()), 'the question and its choices');
+  await send(v, '2');
+  await until(() => !['needs_input', 'running', 'preparing'].includes(projectSnapshot(p.repo).tasks[0]?.state) && /You[^]* 2 /.test(chat()), 'the answer went', 15000);
+  const kept = /Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase [^]*You [^]*? 2 /;
+  await until(() => kept.test(chat()), 'the question kept above his answer').catch(() => {}); assert.match(chat(), kept);
+  assert.doesNotMatch(chat(), /is waiting for you/);
+  assert.equal(chat().split('Which format?').length, 2, 'once');
+  const asked = conversationEntries(p.repo, readTask(p.repo, projectSnapshot(p.repo).tasks[0].id), { all: true }).find(entry => entry.question);
+  assert.deepEqual([asked?.question, asked?.choices], ['Which format?', ['Uppercase', 'Lowercase']]);
+});
+
 test('stopping an owned task records stopped state and closes its process group', async t => {
   const p = setup(t, 'slow'), controller = new ProjectController(p.repo);
   const plan = await controller.plan('Wait for my next instruction');
@@ -3930,8 +3948,9 @@ test('a long working turn shows only its newest step; the steps before fold into
 
 // He opens a working turn and pages up to read it while his message waits under it. The turn
 // grows, and its line counts more earlier steps: the lines he reads stay where they are, as
-// they did when every step showed, and the chat never jumps to his message.
-test('an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it', { timeout: 60000 }, async t => {
+// they did when every step showed, and the chat never jumps to his message. A long job of the
+// session that still runs, whose line shows above the turn, changes none of that.
+for (const job of [false, true]) test(`an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it${job ? ' and a long job running' : ''}`, { timeout: 60000 }, async t => {
   const gate = path.join(temp(t), 'gate'), last = path.join(temp(t), 'last');
   const p = setup(t, 'many', { intent: 'answer', gate, many: { rounds: 7, more: 3, gate: last } });
   saveBot({ name: 'sec', vendor: 'claude', instructions: 'Review the change for leaked secrets.' });
@@ -3940,6 +3959,12 @@ test('an opened working turn keeps the lines the owner reads while it grows, wit
   const top = () => bare(chat._clines?.[chat.childBase]), lineOf = pattern => (chat._clines ?? []).findIndex(line => pattern.test(bare(line)));
   await send(v, 'Why do lower case coupons fail?');
   await until(() => /▸ 13 earlier steps · ctrl\+o shows all ● Run: npm test -- --grep round-7/.test(flat()), 'round 7 runs', 15000);
+  if (job) {
+    const session = projectSnapshot(p.repo).tasks[0];
+    resources(t).files.push(() => { try { endJobs(jobsDir(p.repo, session.id), { by: 'delete' }); } catch { /* None started. */ } });
+    await startJob({ repo: p.repo, task: readTask(p.repo, session.id), root: p.root, name: 'nightly-gates', command: ['sleep 300'], mode: 'full' });
+    await until(() => /1 job running · nightly-gates[^]*Opus is working/.test(flat()), 'the job\'s line above the turn');
+  }
   await send(v, '@sec Check the refund path');
   await until(() => /Opus is working[^]*Check the refund path/.test(chat.getText()), 'his message waits under the turn');
   v.input.write('\x0f'); await until(() => /▾ 13 earlier steps · ctrl\+o hides them/.test(flat()) && chat.getScrollPerc(true) === 100, 'opened, at the end of the chat');
