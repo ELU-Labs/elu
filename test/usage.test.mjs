@@ -7,6 +7,7 @@ import { temp, fakeClis, keyLike } from './helpers.mjs';
 import { claudeUsage, codexUsage, usageSnapshot, observeClaudeLog, readCodexUsage, refreshCodexUsage, personalDirectory, claudeAccount, codexAccount, readAccounts, recordAccount, refreshUsage, usageStale, usageTab , agyUsage, grokUsageWords, grokAccount, accountOf, GROK_USAGE_ELSEWHERE } from '../lib/usage.mjs';
 import { usageBlocks, usageDetailLines } from '../lib/terminal.mjs';
 import { readSignInsBeforeCheck, signInsUnread, withCheck } from '../lib/vendor-check.mjs';
+import { vendorText } from '../lib/terminal-commands.mjs';
 import { atomic } from '../lib/util.mjs';
 
 function environment(t, values) {
@@ -424,6 +425,9 @@ test('the Usage tab reads Antigravity and Grok Build sign-in before their one-ti
   assert.deepEqual([agy.unchecked, agy.check, agy.signInRead, grok.check, grok.signInRead], [true, 'needed', null, 'needed', false]);
   assert.deepEqual(text(agy), ['Antigravity (agy) sign-in not read yet · Full access only (c checks it)']);
   assert.deepEqual(text(grok), ['Grok Build  (grok) not signed in for ELU · s signs in']);
+  // /model add says the same of it, not that it runs in Full access until checked.
+  const runsOn = () => vendorText({ ...withCheck(rows, { env })[1], support: 'sessions and reviews' });
+  assert.equal(runsOn(), 'sessions and reviews · not signed in');
   // On a computer with no browser, the sign-in that needs none: Codex has a device code one, and
   // Antigravity and Grok Build are signed in from ELU either way.
   assert.deepEqual(usageTab({ vendors: [{ vendor: 'codex', available: true, signedIn: false }, ...withCheck(rows, { env })], env, now, browser: false }).map(row => row.signInHint), ['Run: claude', 'Run: codex login --device-auth', 's signs in', 's signs in']);
@@ -431,6 +435,7 @@ test('the Usage tab reads Antigravity and Grok Build sign-in before their one-ti
   assert.equal(signInsUnread(rows), true);
   fs.mkdirSync(path.join(env.HOME, '.grok')); fs.writeFileSync(path.join(env.HOME, '.grok', 'auth.json'), '{"token":"never-read"}\n', { mode: 0o600 });
   assert.deepEqual(text(tab().grok), ['Grok Build  (grok) signed in · Full access only (c checks it)']);
+  assert.equal(runsOn(), 'sessions and reviews · Full access only until checked');
   // Antigravity: its release and help, as the check asks first, then agy -p /usage under the
   // private sign-in HOME. Only the exit code is read; nothing reaches a model turn.
   await readSignInsBeforeCheck(rows, { env: { ...process.env, ...env } });
