@@ -81,3 +81,47 @@ test("a teammate's computer may look at a session's check, and every answer it g
   assert.deepEqual(check({ answer: 'goal', text: 'Trim spaces too\nnormalize trims the code' }), { answer: 'goal', task: true, shown: 'Uppercase coupons' });
   p.here(() => { const [sent] = pendingRequests(p.project.root); assert.deepEqual([sent.goal, sent.continuationTaskId, sent.typed], ['Trim spaces too\nnormalize trims the code', '1', true]); });
 });
+
+// A file over two pieces, so a send that went on would make more than one call.
+function droppedFile(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'elu-code-drop-'))); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'trace.bin'); fs.writeFileSync(file, Buffer.alloc(PIECE * 2 + 99, 7));
+  return file;
+}
+const inboxes = root => { try { return fs.readdirSync(inboxRoot()).filter(name => name.startsWith(`${projectKey(root)}-`)); } catch { return []; } };
+const staged = (p, key) => p.here(() => { const dir = peerFile('files', 'in', key); return fs.existsSync(dir) ? fs.readdirSync(dir) : []; });
+
+test("files a teammate's computer sends with a new session to a project that takes its work by hand are refused before any piece is kept", async t => {
+  const p = pair(t, { handling: 'manual' }), file = droppedFile(t);
+  const start = text => withHome(p.sara.home, () => remoteCommand(p.viewCtx, { type: 'remoteStart', to: p.ana.identity.key, text, permissions: 'ask', typed: true, files: stageFiles(offerFiles(text)) }));
+  for (let n = 0; n < 3; n++) await assert.rejects(start(`Look at '${file}'`), { message: new RegExp(FILES_BY_HAND.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) });
+  // Each send stopped at its first piece: nothing kept, nothing landed, nothing waits.
+  assert.equal(p.calls.filter(([method]) => method === 'elu.remote.files').length, 3);
+  assert.deepEqual(staged(p, p.sara.identity.key), []);
+  assert.deepEqual(inboxes(p.project.root), []);
+  assert.deepEqual(p.here(() => pendingRequests(p.project.root)), []);
+  // The text alone still asks the owner, as before.
+  const alone = await withHome(p.sara.home, () => remoteCommand(p.viewCtx, { type: 'remoteStart', to: p.ana.identity.key, text: 'Look at the trace', permissions: 'ask', typed: true }));
+  assert.equal(alone.waits, true);
+  // In Auto they land, as before: the session starts at once and reads them.
+  p.here(() => saveTeamAccess(p.team.teamId, { handling: 'auto' }));
+  const auto = await start(`Look at '${file}'`);
+  assert.equal(auto.files, 1); assert.equal(auto.waits, undefined);
+  assert.equal(inboxes(p.project.root).length, 1);
+});
+
+test("the owner's own computer's files wait with their session for his yes, and go when he refuses it", async t => {
+  const p = pair(t, { handling: 'manual' }), file = droppedFile(t);
+  p.here(() => markMyComputer(p.sara.identity.key, 'laptop'));
+  const start = text => withHome(p.sara.home, () => remoteCommand(p.viewCtx, { type: 'remoteStart', to: p.ana.identity.key, text, permissions: 'ask', typed: true, files: stageFiles(offerFiles(text)) }));
+  const refused = await start(`Look at '${file}'`), kept = await start(`And at '${file}'`);
+  assert.deepEqual([refused.waits, refused.files, kept.waits, kept.files], [true, 1, true, 1]);
+  assert.equal(inboxes(p.project.root).length, 2);
+  const requestOf = id => p.here(() => pendingRequests(p.project.root).find(row => row.mine?.remoteId === id));
+  assert.equal(requestOf(refused.id).state, 'waiting');
+  // He refuses one (as cancelling it in Sessions does). Its files go at the next look; the other's stay.
+  p.here(() => removeRequest(p.project.root, requestOf(refused.id).id));
+  p.here(() => hostTick(p.hostCtx));
+  assert.deepEqual(inboxes(p.project.root), [`${projectKey(p.project.root)}-${kept.id}`]);
+  assert.equal(requestOf(kept.id).state, 'waiting');
+});
