@@ -1131,8 +1131,9 @@ test('a chat followed from my other computer while it was away through a long ru
   const logged = withHome(devbox.home, () => fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'elu-code', 'peer', 'remote', 'host', `${item.id}.jsonl`), 'utf8'));
   assert.ok(!logged.includes('"Answer 102"') && logged.includes('"Answer 162"'), 'the events of the entries said early in the run are gone there');
   // Back online: it catches up from the oldest event kept, and the entries it never had come too, each in its place.
+  // A reconnect marks no view behind on disk: each asks its computer once, on the next ticks (recheck).
   withHome(laptop.home, () => remoteConnected(viewCtx, toViewer));
-  for (let n = 0; n < 60 && seen().behind; n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
+  for (let n = 0; n < 60 && (seen().behind || viewCtx.recheck?.has(item.id)); n++) await withHome(laptop.home, () => viewTick(viewCtx, clock += 2000));
   await flow();
   assert.deepEqual(texts(), all(180).slice(20), 'no entry is missing between the oldest held and the newest');
   assert.deepEqual(seen().entries.map(entry => entry.n), Array.from({ length: 160 }, (_, index) => 21 + index));
