@@ -13,13 +13,14 @@ import { boardRows } from '../lib/board.mjs';
 import { deleteSession } from '../lib/session-delete.mjs';
 import { pendingRequests } from '../lib/workspace.mjs';
 import { Conductor, conductorAlive, enqueue } from '../lib/conductor.mjs';
-import { addCard, boardColumns, checksSince, closeSession, fitCheckCard, linkCards, readBoard, reopenSession, sessionPlace, setDone, startCard } from '../lib/kanban.mjs';
+import { addCard, apartCards, boardColumns, checksSince, closeSession, fitCheckCard, linkCards, readBoard, reopenSession, sessionPlace, setDone, startCard } from '../lib/kanban.mjs';
 import { approveTask, checkProposal, currentTask, finishTask, proposeTask, reportProgress, sessionTasks, sharedTask } from '../lib/plan.mjs';
 import { addUpdate, artifactText, taskArtifacts } from '../lib/artifacts.mjs';
 import { answerCheck, checkDone, checkView, copySession, keepOpen, readGoal } from '../lib/owner-check.mjs';
 import { parseWhen, runScheduleNow, saveSchedule } from '../lib/schedules.mjs';
 import { runOwnCommand } from '../lib/session-commands.mjs';
 import { personalDirectory } from '../lib/util.mjs';
+import { fitWords } from '../lib/terminal-visuals.mjs';
 import { peerFile } from '../lib/peer/paths.mjs';
 
 // Nothing goes to Done by itself (docs/sessions.md, "The tabs"): a session that ended waits under Needs you
@@ -241,6 +242,20 @@ test('a card that waits for his check says check it beside its title where it fi
   // One of mine on my other computer cuts its title for it, as for the name it carries.
   assert.deepEqual(fitCheckCard('Uppercase coupons', 'you · box-one · ready to publish · check it', 31, 1), { title: 'Uppercase…', detail: 'you · check it' });
   assert.equal(fitCheckCard('Round refunds to cents', 'ready to publish · check it · done 2/2 · high · low', 23), null, 'the whole title, alone');
+});
+
+// Cut for check it at 26 cells (120 columns), titles that start alike read the same. Those give
+// check it up and show as much of the title as the line holds; a cut title of its own keeps it.
+test('cards whose titles cut for check it read the same show their titles instead; the rest keep check it', () => {
+  const card = (title, named = false) => ({ ...fitCheckCard(title, 'replied · check it', 26), whole: title, alone: fitWords(title, 26), named });
+  const cards = [card('Seeded session 1: check the coupon rules'), card('Seeded session 2: check the coupon rules'), card('Fix the login page redirect loop')];
+  assert.deepEqual(cards.map(row => [row.title, row.detail]), [['Seeded session…', 'check it'], ['Seeded session…', 'check it'], ['Fix the login…', 'check it']]);
+  assert.deepEqual(apartCards(cards).map(row => [row.title, row.detail]), [['Seeded session 1: check…', ''], ['Seeded session 2: check…', ''], ['Fix the login…', 'check it']]);
+  // The same title twice reads the same whatever it shows: each keeps check it. A teammate's card keeps their name.
+  const twice = [card('Seeded session 1: check the coupon rules'), card('Seeded session 1: check the coupon rules')];
+  assert.deepEqual(apartCards(twice).map(row => row.detail), ['check it', 'check it']);
+  const named = [{ ...card('Seeded session 1: check the coupon rules', true), detail: 'ana' }, { ...card('Seeded session 2: check the coupon rules', true), detail: 'ana' }];
+  assert.deepEqual(apartCards(named).map(row => [row.title, row.detail]), [['Seeded session…', 'ana'], ['Seeded session…', 'ana']]);
 });
 
 const TASK = { title: 'Uppercase coupons', description: 'Make normalize return upper case.', goal: 'Codes compare equal whatever their case.', objectives: ['normalize returns upper case'], priority: 'medium', severity: 'low' };
