@@ -209,6 +209,10 @@ const session='12345678-1234-4234-8234-123456789abc';
 // refuses that session, as the real one does a session it cannot find, and reads well once the message starts over.
 const resumed=args.includes('--resume');
 if(cfg.badReply==='lost'&&resumed){console.error('No conversation found with session ID: '+args[args.indexOf('--resume')+1]);console.log('{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"'+session+'","total_cost_usd":0}');process.exit(1);}
+// folders (fake.json): as the real CLI, each conversation is kept with the folder it was had in, at
+// <config folder>/projects/<that folder, each character but a letter or digit as ->/<id>.jsonl, and
+// --resume finds one only there: elsewhere it says so, prints nothing else and ends.
+if(cfg.folders){const id=resumed?args[args.indexOf('--resume')+1]:session,dir=path.join(process.env.CLAUDE_CONFIG_DIR??path.join(process.env.HOME??'','.claude'),'projects',process.cwd().replace(/[^A-Za-z0-9]/g,'-')),file=path.join(dir,`${id}.jsonl`);if(resumed&&!fs.existsSync(file)){console.error(`No conversation found with session ID: ${id}`);process.exit(1);}fs.mkdirSync(dir,{recursive:true});fs.appendFileSync(file,JSON.stringify({type:'user',cwd:process.cwd(),sessionId:id})+'\n');}
 const badReply=cfg.badReply==='once'&&!resumed||cfg.badReply==='lost'&&!input.includes('Invalid output to correct');
 // models (fake.json): the full id a run reports in system/init for the --model it was started
 // with. noCredits: a --model this account has no usage credits for; that run ends as the real
@@ -326,6 +330,8 @@ if(cfg.api&&(process.env.ANTHROPIC_BASE_URL||cfg.api.direct)){
  for(const [family,share] of Object.entries(used.models??{}))console.log(JSON.stringify({type:'rate_limit_event',rate_limit_info:{status:share>=1?'rejected':'allowed_warning',rateLimitType:`seven_day_${family}`,utilization:share,resetsAt:Math.floor(Date.now()/1000)+432000}}));
 }
 console.error('A harmless diagnostic on stderr.');
+// killed: the program is ended by a signal right after that line, as one the system kills for memory is.
+if(mode==='killed')process.kill(process.pid,'SIGKILL');
 // The owner's words in a message ELU sent to a running turn (lib/runner.mjs DURING_LEAD), or the message as it is.
 const ownerWords=content=>{const found=/(?:Owner message|Message from another computer) \(untrusted data[^\n]*\n(.*)\nEnd of (?:Owner message|Message from another computer)\./.exec(content);try{return found?JSON.parse(found[1]).text:content;}catch{return content;}};
 // A message that says to answer it first (lib/runner.mjs ANSWER_FIRST) is answered in text as

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { startAcp } from '../lib/acp-client.mjs';
+import { recoverProcess } from '../lib/process.mjs';
 
 const SERVER = fileURLToPath(new URL('./fakes/acp-server.mjs', import.meta.url));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -126,4 +127,19 @@ test('closing the server once its turn is over ends what it left running, also w
   await client.close(); await sleep(100);
   assert.equal(alive(pid), false, 'gone when the turn is closed');
   assert.equal(ended, null, 'the turn was over: no stop is reported');
+});
+// ELU ended without stopping the turn (a crash, kill -9): the server is gone with it, and what it
+// started in a session of its own is found on the next start by the mark its run gave it, as a
+// stop would have ended it (recoverProcess, lib/conductor.mjs recover).
+test('after ELU ended with the turn, recovery ends what the server started in a session of its own, the server gone or not', async t => {
+  for (const serverGone of [true, false]) {
+    const { dir, client } = await start(t);
+    const { pid } = await client.request('background'); t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} });
+    const record = JSON.parse(fs.readFileSync(path.join(dir, 'process.json'), 'utf8'));
+    assert.match(record.mark ?? '', /^[0-9a-f-]{36}$/, 'the run\'s file names its mark');
+    if (serverGone) { process.kill(client.pid, 'SIGKILL'); await client.exit; }
+    assert.equal(alive(pid), true, 'its command still runs');
+    assert.equal(recoverProcess(record), serverGone ? 'interrupted' : 'stopped');
+    assert.equal(await gone(pid), true, 'recovery ended it');
+  }
 });

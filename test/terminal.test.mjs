@@ -17,6 +17,7 @@ import { displayText, PALETTE } from '../lib/terminal-visuals.mjs';
 import { vendorText, typedCommand, needsArgument } from '../lib/terminal-commands.mjs';
 import { formatResult } from '../lib/format.mjs';
 import { Conductor, OLDER_COPY, conductorSettings, enqueue } from '../lib/conductor.mjs';
+import { jobsEndedText } from '../lib/elu-sent.mjs';
 import { liveTask } from './peer-helpers.mjs';
 import { standIn } from './login-item-helpers.mjs';
 import { readBoard, sessionClosed, closeSession, setDone } from '../lib/kanban.mjs';
@@ -24,6 +25,7 @@ import { proposeTask, approveTask as approvePlan, reportProgress, finishTask, re
 import { clockTime } from '../lib/terminal-plan.mjs';
 import { columns } from '../lib/width.mjs';
 import { saveTask, readTask, taskDir, taskTitle, setTitle, lock, tasks } from '../lib/state.mjs';
+import { endJobs, jobsDir, startJob } from '../lib/jobs.mjs';
 import { updateTask as updateOwnerTask } from '../lib/owner-decisions.mjs';
 import { closeWindow, eluWindow, processIdentity, processRecord } from '../lib/process.mjs';
 import { activeLogin, finishLogin, listLogins, newLogin } from '../lib/logins.mjs';
@@ -226,7 +228,7 @@ async function openTask(v, pattern) {
 
 test('a message that starts with ! runs in a shell: in a session it joins the chat, elsewhere its output opens; /stop ends one', async t => {
   const p = setup(t), leadRan = () => fs.readFileSync(p.calls, 'utf8').trim().split('\n').some(line => JSON.parse(line).args.includes('-p'));
-  liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+  const { worktree } = liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
   const v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
   const saved = () => { try { return fs.readFileSync(path.join(taskDir(p.repo, '4'), 'shell.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)); } catch { return []; } };
   await openTask(v, /Trim coupon codes/);
@@ -237,7 +239,12 @@ test('a message that starts with ! runs in a shell: in a session it joins the ch
   v.output.columns = 80; v.output.emit('resize'); await until(() => v.current.screen.width === 80 && panels.keys.getText().trim() === 'ctrl+t Task  @name ask a bot  / commands  /model choose the model', 'back to 80 columns');
   // The label says where a command will run, as soon as the text starts with !.
   panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box');
-  v.input.write('!'); await until(() => / Run in .+ · Enter runs it /.test(panels.ask._label.getText()), 'the label names the folder');
+  v.input.write('!'); await until(() => / Run in .+ /.test(panels.ask._label.getText()), 'the label names the folder');
+  // Beside the list at 80 columns the label stays on its one row, the folder by its end (the
+  // session's worktree), and what is typed shows under it: a second row lay over the text.
+  const label = panels.ask._label.getText(); v.current.screen.render();
+  assert.ok(columns(label) <= panels.ask.width - 4 && label.trimEnd().endsWith(worktree.slice(-12)), label);
+  assert.equal(screenRows(v)[panels.ask.atop + 1].slice(panels.ask.aleft, panels.ask.aleft + 4), '│ ! ', screenRows(v).slice(panels.ask.atop, panels.ask.atop + 2).join('\n'));
   v.input.write('\x7f'); await until(() => /^ Message Opus $/.test(panels.ask._label.getText()), 'the label returns');
   // In an open session the command and its output sit in the chat. Nothing goes to the lead.
   await send(v, "!printf 'one\\ntwo\\n'; pwd; exit 3");
@@ -926,6 +933,39 @@ test('a session’s chat keeps the lines the owner reads by what they are, while
   assert.equal(top(), 'Cart note 40', 'and through every draw after');
 });
 
+// Each reply of the model has its turn's steps above it, folded into one line of their own:
+// the entry he reads is still the one at the top when a turn ends and the 80-entry window slides.
+test('a session’s chat keeps the entry the owner reads at the top when replies have their steps above them and a turn ends', { timeout: 60000 }, async t => {
+  const p = setup(t), start = Date.now() - 3600000, at = s => new Date(start + s * 1000).toISOString(), dir = taskDir(p.repo, '1'), result = { outcome: 'done', intent: 'answer', summary: 'Answered.', question: null, choices: [], comments: [], responses: [] };
+  // Turn k: his "Cart note k", then a lead run whose log has one Read step and the reply "Reply k".
+  const turns = upTo => {
+    fs.mkdirSync(dir, { recursive: true }); const messages = [], runs = [];
+    for (let k = 1; k <= upTo; k++) {
+      messages.push({ at: at(k * 10), text: `Cart note ${k}` });
+      const logFile = path.join(dir, `lead-${k}.jsonl`);
+      if (!fs.existsSync(logFile)) fs.writeFileSync(logFile, [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }, { type: 'assistant', message: { id: `msg_${k}`, model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `toolu_${k}`, name: 'Read', input: { file_path: 'src/coupon.mjs' } }] }, parent_tool_use_id: null }, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `toolu_${k}`, content: 'ok' }] }, parent_tool_use_id: null }, { type: 'result', result: JSON.stringify({ summary: `Reply ${k}` }) }].map(row => JSON.stringify(row)).join('\n') + '\n');
+      runs.push({ role: 'lead', vendor: 'claude', model: 'claude-opus-5-5', startedAt: at(k * 10 + 1), at: at(k * 10 + 5), logFile });
+    }
+    return { messages, runs };
+  };
+  saveTask(p.repo, { id: '1', kind: 'conversation', goal: 'Cart note 1', state: 'answered', worktree: p.root, branch: null, base: null, createdAt: at(10), reviews: [], responses: [], sessions: {}, result, ...turns(50) });
+  const v = await view(t, { repo: p.repo }), chat = v.current.panels.chat;
+  const bare = line => (line ?? '').replace(/\x1b\[[\d;]*m/g, '').replace(/^\s*[┃▌│]/, '').trim();
+  const top = () => bare(chat._clines?.[chat.childBase]), lineOf = text => (chat._clines ?? []).findIndex(line => bare(line) === text);
+  await selectRow(v, /Cart note/);
+  await until(() => /Reply 50/.test(chat.getContent()) && chat.getScrollPerc(true) === 100, 'the chat at its end');
+  assert.match(chat.getContent(), /▸ 1 step/, 'each reply has its steps above it');
+  for (const [target, n] of [['Cart note 25', 51], ['Cart note 40', 52]]) {
+    const to = lineOf(target); assert.ok(to > 0, `${target} is in the chat`);
+    v.input.write(`\x1b[<64;${chat.aleft + 3};${chat.atop + 3}M`.repeat(chat.childBase - to)); await until(() => top() === target, `${target} at the top`); await pause(200);
+    // One more turn ends: two entries arrive, and the two oldest leave the 80 the chat shows.
+    saveTask(p.repo, { ...readTask(p.repo, '1'), ...turns(n) });
+    await until(() => new RegExp(`Reply ${n}\\b`).test(chat.getContent()) && !new RegExp(`Cart note ${n - 40}\\b`).test(chat.getContent()), `turn ${n} in, Cart note ${n - 40} gone`); await pause(300);
+    assert.equal(top(), target, `${target} stays at the top of the pane`);
+    v.input.write(`\x1b[<65;${chat.aleft + 3};${chat.atop + 3}M`.repeat(600)); await until(() => chat.getScrollPerc(true) === 100, 'back at the end'); await pause(150);
+  }
+});
+
 test('the wheel on a dialog\'s list moves a row a step and draws once a frame, not once a step', { timeout: 30000 }, async t => {
   const p = setup(t), v = await view(t, { repo: p.repo, loginItem: { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) } });
   await send(v, '/schedule'); await until(() => modal(v, 'When') && dialogRows(v, 'When').length === 8, 'the list of times');
@@ -1551,6 +1591,30 @@ test('a model name that cannot be saved is refused at the Model step, so a long 
   // A full store is said before the name is asked, not after the instructions are written.
   for (let n = 1; n < 30; n++) saveBot({ name: `bot-${n}`, instructions: 'x' });
   v.input.write('n'); await until(() => /You can keep up to 30 bots\. Remove one first\./.test(panels.status.getText()), 'a full store is said at once'); assert.equal(modal(v, 'New bot'), undefined);
+});
+
+// In an open session the command list's rows for an @name, and for the words after /model,
+// were marked from a new read of every session of the project on each key: four to six reads
+// a key, so typing lagged in a big project. They are marked from the session the draw read.
+test('typing an @name or the words after /model in a session reads the project no more than its draws do', { timeout: 40000 }, async t => {
+  const p = setup(t, 'answer');
+  saveBot({ name: 'sec', vendor: 'claude', instructions: 'Review the change for leaked secrets.' });
+  liveTask(p.root, { id: '4', goal: 'Trim coupon codes', state: 'answered' });
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels, ask = panels.ask;
+  await openTask(v, /Trim coupon codes/);
+  // The reads the command list makes as keys come, beside the draw's own.
+  const controller = v.current.controller, own = controller.snapshot, limit = Error.stackTraceLimit; let read = 0;
+  Error.stackTraceLimit = 200;
+  controller.snapshot = function() { const stack = new Error().stack; if (stack.includes('syncPalette') && !stack.includes('drawNow')) read += 1; return own.call(this); };
+  t.after(() => { delete controller.snapshot; Error.stackTraceLimit = limit; });
+  const offered = () => panels.palette.hidden ? [] : panels.palette.items.map(item => item.getText().trim().split(/\s+/)[0]);
+  ask.focus(); ask.readInput(); await until(() => ask.__listener, 'message box');
+  v.type('@se'); await until(() => ask.getValue() === '@se' && offered().includes('@sec'), 'the bot offered');
+  v.type('\x7f\x7fm'); await until(() => ask.getValue() === '@m' && offered().includes('@model'), 'the model offered');
+  assert.equal(read, 0, 'an @name read the project again on its keys');
+  ask.setValue(''); v.type('/model o'); await until(() => ask.getValue() === '/model o' && offered().length > 0 && !offered().includes('/model'), 'the models offered');
+  assert.ok(offered().every(word => /^o/i.test(word)), offered().join());
+  assert.equal(read, 0, 'the words after /model read the project again on their keys');
 });
 
 test('@name in a session asks that bot, not the lead: @ offers the saved bots, the reply joins the chat in its own tone, and /bots add or remove changes who is in it', { timeout: 40000 }, async t => {
@@ -2562,6 +2626,21 @@ test('with no project, Enter or + New session names this folder as a project fir
   assert.equal(v.current.screen.focused, panels.ask);
 });
 
+// With no project, Kanban says how to open one in a box that fits the line: at 80 columns the
+// line takes two rows and the box is one row taller, so "it." is not lost past its border.
+test('with no project, the Kanban box shows its whole line at 80 and at 120 columns', async t => {
+  const folder = temp({ after: close => resources(t).files.push(close) }), fake = fakeClis(folder), root = path.join(folder, 'start');
+  environment(t, { ...fake.env, ELU_NO_COLOR: '1' }); fs.mkdirSync(root);
+  const v = await view(t, { startDirectory: root }), panels = v.current.panels, line = 'Kanban shows one project. Open one in the Projects tab, or start elu inside it.';
+  panels.tabs[2].emit('press'); await until(() => !panels.kanbanOff.hidden, 'the Kanban box');
+  for (const [columns, rows, high] of [[80, 24, 4], [120, 30, 3]]) {
+    v.output.columns = columns; v.output.rows = rows; v.output.emit('resize');
+    await until(() => v.current.screen.width === columns && panels.kanbanOff.height === high, `the box ${high} rows high at ${columns}`);
+    const shown = v.frame().replace(/\x1b\[[\d;]*m/g, '').split('\n').slice(panels.kanbanOff.atop + 1, panels.kanbanOff.atop + high - 1).map(row => row.replace(/^│\s*|\s*│\s*$/g, ''));
+    assert.equal(shown.join(' '), line, `at ${columns}:\n${shown.join('\n')}`);
+  }
+});
+
 test('Tab cycles the areas and the command menu keeps focus in the message box', async t => {
   const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels;
   for (const [width, height] of [[80, 24], [160, 42]]) {
@@ -2713,6 +2792,11 @@ test('slash commands filter as typed and Tab completes without calling a model',
   await until(() => !palette.hidden, 'filtered command menu');
   assert.deepEqual(offered(), ['/agent Add an agent to this session, change one, or take one out', '/agents Show who is in this session']);
   assert.equal(palette.height, 4);
+  // The list lies edge to edge over the panes under it: its sides are theirs, so no side or
+  // corner of a pane shows beside it.
+  v.current.screen.render(); const W = v.current.screen.width, drawn = screenRows(v).slice(palette.atop, palette.atop + palette.height);
+  assert.deepEqual([palette.aleft, palette.width], [0, W]);
+  drawn.forEach((row, index) => assert.match(row, index === 0 ? /^┌.*┐$/ : index === drawn.length - 1 ? /^└.*┘$/ : /^│[^│┘].*[^│┘]│$/, drawn.join('\n')));
   const frames = [{ title: 'Type / to discover and filter commands', text: v.frame() }];
   v.input.write('\t'); await until(() => v.current.panels.ask.getValue() === '/agent ', 'Tab completion');
   // After the name, the list offers the next word; Esc closes it and Enter runs what is typed.
@@ -2857,7 +2941,7 @@ test('a click on a reply heading opens its agent; effort and model change there 
   // What it refuses, each in the line under the box.
   await send(v, '/agent change @ghost effort high'); await until(() => /@ghost is not in this session\. \/agents shows who is\./.test(status()), 'not in it');
   await send(v, '/agent change @model size big'); await until(() => /Use \/agent change <name> \[model <model>\] \[effort <level>\] \[--every-session\]\./.test(status()), 'usage');
-  await send(v, '/agent change @model effort huge'); await until(() => /Effort on Codex is one of: low, medium, high, xhigh, max\./.test(status()), 'a level Codex does not offer');
+  await send(v, '/agent change @model effort huge'); await until(() => /Effort on Big Model is one of: low, medium, high, xhigh, max, ultra\./.test(status()), 'a level the model does not offer');
   // With no name, the session's agents first: the list of words closed, Enter runs it as typed.
   const ask = v.current.panels.ask; ask.focus(); ask.readInput(); await until(() => ask.__listener, 'message box');
   v.input.write('/agent change '); await until(() => !v.current.panels.palette.hidden, 'the agents offered');
@@ -3105,6 +3189,23 @@ test("a standup answered while the model waits leaves its question where it was,
   assert.equal(chat.split('is waiting for you').length, 2, 'one block holds the reply and its question');
   assert.equal(chat.split('Which format?').length, 2, 'the question shows once');
   assert.ok(chat.indexOf('is waiting for you') < chat.indexOf('Which format?') && chat.indexOf('Which format?') < chat.indexOf('You ask: standup'), 'the question stays above the standup');
+});
+
+// He answers the model's question with the number of a choice. The question and its choices stay
+// in the chat under the reply that asked them, so "2" still says what it chose.
+test("a model's question and its numbered choices stay in the chat once he answers", async t => {
+  const p = setup(t, 'question'), v = await view(t, { repo: p.repo }), chat = () => v.current.panels.chat.getText().replace(/[┃\s]+/g, ' ');
+  await send(v, 'Which format do you suggest');
+  await until(() => projectSnapshot(p.repo).tasks[0]?.state === 'needs_input', 'lead question');
+  await until(() => /is waiting for you[^]*Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase/.test(chat()), 'the question and its choices');
+  await send(v, '2');
+  await until(() => !['needs_input', 'running', 'preparing'].includes(projectSnapshot(p.repo).tasks[0]?.state) && /You[^]* 2 /.test(chat()), 'the answer went', 15000);
+  const kept = /Updated coupon normalization\. Which format\? 1\. Uppercase 2\. Lowercase [^]*You [^]*? 2 /;
+  await until(() => kept.test(chat()), 'the question kept above his answer').catch(() => {}); assert.match(chat(), kept);
+  assert.doesNotMatch(chat(), /is waiting for you/);
+  assert.equal(chat().split('Which format?').length, 2, 'once');
+  const asked = conversationEntries(p.repo, readTask(p.repo, projectSnapshot(p.repo).tasks[0].id), { all: true }).find(entry => entry.question);
+  assert.deepEqual([asked?.question, asked?.choices], ['Which format?', ['Uppercase', 'Lowercase']]);
 });
 
 test('stopping an owned task records stopped state and closes its process group', async t => {
@@ -3920,8 +4021,9 @@ test('a long working turn shows only its newest step; the steps before fold into
 
 // He opens a working turn and pages up to read it while his message waits under it. The turn
 // grows, and its line counts more earlier steps: the lines he reads stay where they are, as
-// they did when every step showed, and the chat never jumps to his message.
-test('an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it', { timeout: 60000 }, async t => {
+// they did when every step showed, and the chat never jumps to his message. A long job of the
+// session that still runs, whose line shows above the turn, changes none of that.
+for (const job of [false, true]) test(`an opened working turn keeps the lines the owner reads while it grows, with his message waiting under it${job ? ' and a long job running' : ''}`, { timeout: 60000 }, async t => {
   const gate = path.join(temp(t), 'gate'), last = path.join(temp(t), 'last');
   const p = setup(t, 'many', { intent: 'answer', gate, many: { rounds: 7, more: 3, gate: last } });
   saveBot({ name: 'sec', vendor: 'claude', instructions: 'Review the change for leaked secrets.' });
@@ -3930,6 +4032,12 @@ test('an opened working turn keeps the lines the owner reads while it grows, wit
   const top = () => bare(chat._clines?.[chat.childBase]), lineOf = pattern => (chat._clines ?? []).findIndex(line => pattern.test(bare(line)));
   await send(v, 'Why do lower case coupons fail?');
   await until(() => /▸ 13 earlier steps · ctrl\+o shows all ● Run: npm test -- --grep round-7/.test(flat()), 'round 7 runs', 15000);
+  if (job) {
+    const session = projectSnapshot(p.repo).tasks[0];
+    resources(t).files.push(() => { try { endJobs(jobsDir(p.repo, session.id), { by: 'delete' }); } catch { /* None started. */ } });
+    await startJob({ repo: p.repo, task: readTask(p.repo, session.id), root: p.root, name: 'nightly-gates', command: ['sleep 300'], mode: 'full' });
+    await until(() => /1 job running · nightly-gates[^]*Opus is working/.test(flat()), 'the job\'s line above the turn');
+  }
   await send(v, '@sec Check the refund path');
   await until(() => /Opus is working[^]*Check the refund path/.test(chat.getText()), 'his message waits under the turn');
   v.input.write('\x0f'); await until(() => /▾ 13 earlier steps · ctrl\+o hides them/.test(flat()) && chat.getScrollPerc(true) === 100, 'opened, at the end of the chat');
@@ -4026,6 +4134,25 @@ test('a message sent while Claude Code works goes to its turn: the chat says whe
   await until(() => !/is working/.test(chat()) && /\d+ steps in \d+s/.test(chat()), 'the turn is over in the chat, its steps folded above its reply');
   assert.doesNotMatch(chat(), /Also took in/, 'which does not repeat the answer'); assert.equal(chat().match(/Also cover refunds/g).length, 2, 'his message and its answer, once each');
   assert.equal(task().runs.length, 1, 'one turn');
+});
+
+// ELU starts a session again by itself once its turn ended: a job of it ended, a bot's review
+// came, keep going. The status line said the last turn answered for the whole of the new one;
+// it now says what the session does.
+test('once ELU starts a session again by itself, the status line no longer says its last turn answered', { timeout: 40000 }, async t => {
+  const p = setup(t, 'answer'), hold = path.join(p.parent, 'hold'), fake = path.join(p.dir, 'fake.json');
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels, status = () => panels.status.getText(), task = () => projectSnapshot(p.repo).tasks[0];
+  await send(v, 'Where is coupon normalization?');
+  await until(() => task()?.state === 'answered' && /› Opus answered/.test(status()), 'the status line says it answered');
+  // The next turn waits while hold is there, so it is seen at work.
+  fs.writeFileSync(hold, ''); fs.writeFileSync(fake, JSON.stringify({ ...JSON.parse(fs.readFileSync(fake, 'utf8')), hold }));
+  try {
+    enqueue(p.root, 'ELU: a job of this session ended.', { continuationTaskId: task().id, priority: 0, byElu: true });
+    await until(() => task().state === 'running', 'the turn ELU started');
+    await until(() => !/answered/.test(status()), 'the line no longer says it answered').catch(error => { throw new Error(`${error.message}\nThe status: ${status()}`); });
+    assert.equal(task().state, 'running'); assert.doesNotMatch(status(), /›/);
+  } finally { fs.rmSync(hold, { force: true }); }
+  await until(() => task().state === 'answered', 'that turn ends');
 });
 
 // The owner's report: the model sat in one long command, his message read "Sent to the running
@@ -4146,6 +4273,30 @@ test('Enter in an empty box sends a waiting message now: the turn stops and the 
   assert.deepEqual(sent(), ['Keep working on the board', 'Also cover refunds\n\nAnd keep the old name']);
   assert.ok(task().runs.length >= runs);
   await until(() => !/\(being answered now\)/.test(chat()), 'nothing is left to run');
+});
+
+// A note ELU queued by itself for a turn that takes no message (its long jobs ended) waits for
+// that turn to end: it is not his message, so the key bar names no send now, Enter in the
+// empty box stops nothing, ↑ takes nothing back, and the note is kept for the next turn.
+test('a note of ELU\'s that waits on a turn that takes no message is not his: Enter in the empty box stops nothing and ↑ does not take it back', { timeout: 40000 }, async t => {
+  const p = setup(t, 'slow'), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText();
+  const task = () => projectSnapshot(p.repo).tasks[0], waiting = () => pendingRequests(p.root).filter(row => row.state === 'queued').map(row => row.goal);
+  await send(v, '/model default codex'); await until(() => /start with Codex/.test(panels.status.getText()), 'Codex for new sessions');
+  await send(v, 'Keep working on the board');
+  await until(() => task()?.activeDeaf === true && /Codex is working/.test(chat()), 'Codex works, and its turn takes no message');
+  const note = jobsEndedText([{ name: 'gate', code: 0, signal: null, ranMs: 61000, log: path.join(p.parent, 'no.log') }]);
+  enqueue(p.root, note, { continuationTaskId: '1', priority: 0 });
+  await until(() => /ELU/.test(chat()) && /gate/.test(chat()), 'the note shows as a line of ELU\'s');
+  panels.ask.focus(); panels.ask.readInput(); await until(() => panels.ask.__listener, 'message box'); await pause(300);
+  assert.doesNotMatch(panels.keys.getText(), /send it now|take it back/, 'the key bar offers nothing of his to send or take back');
+  v.input.write('\r'); await pause(600);
+  assert.doesNotMatch(panels.status.getText(), /Sending now|stopped it/);
+  assert.equal(task().state, 'running', 'the turn goes on'); assert.equal(task().error ?? null, null);
+  assert.deepEqual(waiting(), [note], 'the note still waits for the turn to end');
+  // ↑ walks back through what he sent, as in a box with nothing of his waiting: the note stays where it is.
+  v.input.write('\x1b[A'); await pause(300);
+  assert.doesNotMatch(panels.status.getText(), /Taken back/);
+  assert.deepEqual(waiting(), [note]);
 });
 
 // The owner's report: he wrote to a session in the middle of a long turn on a vendor whose
@@ -4339,6 +4490,15 @@ test('/slots says there is no limit until it sets one; past the limit a session 
   }
 });
 
+// His own message shows as he typed it: stars and backticks are part of what he wrote (an
+// exponent, a command), never Markdown taken out of it, and a copy of it is the same.
+test('his own message keeps its stars and backticks: x**2 + y**2 and `npm test` show as typed', { timeout: 40000 }, async t => {
+  const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText().replace(/^\s*┃ ?/gm, '').replace(/\s+/g, ' ');
+  await send(v, 'Explain: x**2 + y**2, also 2**10 and 3**4, and run `npm test` please');
+  await until(() => /Explain: x\*\*2 \+ y\*\*2, also 2\*\*10 and 3\*\*4, and run `npm test` please/.test(chat()), `his message as typed:\n${panels.chat.getText()}`);
+  assert.doesNotMatch(chat(), /x2 \+ y2|run npm test please/);
+});
+
 // A schedule's run that waits for a free slot is opened from Queued and typed into: what he
 // types always starts. It goes after the run's own message, which it never takes the place
 // of, and the run starts now, past the limit.
@@ -4357,8 +4517,16 @@ test("typed into a schedule's run that waits for a free slot, the message goes w
   assert.equal(saved('Nightly check').goal, 'Nightly check\n\nAlso check the docs build');
   assert.equal(saved('Also check the docs build'), undefined, 'it never took the place of the schedule\'s message');
   assert.equal(saved('Nightly check').scheduleId, 'schedule-0000000b'); assert.equal(saved('Nightly check').typed, true);
+  assert.equal(saved('Nightly check').scheduleText, 'Nightly check', 'the schedule\'s own words are kept apart from his');
   await until(() => saved('Nightly check')?.state === 'running', 'it starts now, past the one slot');
   assert.equal(saved('Check the coupon module').state, 'running');
+  // The session it started opens with the schedule's words under Schedule; his follow as his own message.
+  const run = () => projectSnapshot(p.repo).tasks.find(task => task.scheduleId === 'schedule-0000000b');
+  await until(() => run()?.messages?.length, 'the run is a session with its first message');
+  assert.equal(run().scheduleText, 'Nightly check');
+  assert.deepEqual(conversationEntries(p.repo, run(), { all: true }).slice(0, 2).map(entry => [entry.role, entry.text]), [['You', 'Nightly check'], ['You', 'Also check the docs build']]);
+  await until(() => /Schedule [^┃]*┃ Nightly check You [^┃]*┃ Also check the docs build/.test(chat()), 'the chat names who wrote each part');
+  assert.doesNotMatch(chat(), /┃ Nightly check ┃ ┃ Also check the docs build/);
 });
 
 // The first message of a session waits a moment for the conductor. A second one sent in that
@@ -4633,6 +4801,66 @@ test("r in a schedule's run's Schedule tab runs the next one, which the list and
   const conductor = new Conductor({ tickMs: 20 }).start(); resources(t).views.push(() => conductor.stop());
   await until(() => v.current.session === '2' && /◷ Check the build/.test(cursor(v)), 'its session, once it starts');
   assert.equal(readTask(repo, '2').scheduleId, schedule.id);
+});
+
+// At 80 columns the pane beside the list is 50 wide. A schedule's run with changes, a Task and a
+// message that waits has five tabs over it, and the strip of their names stays inside the pane's
+// top border: the gaps close and Artifacts is shortened, so "1 waiting" shows whole (it was cut
+// to "1 wai" over the pane's corner). A click finds the tab whose name it is on, as drawn.
+test('at 80 columns the five tab names over a session fit its pane, and N waiting shows whole', async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const schedule = saveSchedule({ root: p.root, goal: 'Check the build', when: parseWhen('every 2h') });
+  const files = Object.fromEntries(Array.from({ length: 12 }, (_, n) => [`src/part${n + 1}.mjs`, `export const part = ${n + 1};\n`]));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check the build', state: 'answered', files });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  proposeTask(repo, '1', { title: 'Check the build', description: 'List what failed.', goal: 'Every failure is listed.', objectives: ['It lists them'], priority: 'low', severity: 'low' }); approvePlan(repo, '1');
+  saveRequest(p.root, 'Also check the docs', null, { priority: 0, attempts: 0, notBefore: null, state: 'waiting', continuationTaskId: '1', queuedAt: new Date().toISOString(), createdAt: new Date().toISOString() });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels, strip = panels.sessionTabs;
+  await selectRow(v, /◷ Check the build/);
+  await until(() => /^ Chat {2}Changes 12 {2}Art(?: •)? {2}Schedule {2}1 waiting $/.test(strip.getText()), `the five tabs: "${strip.getText()}"`);
+  assert.ok(strip.aleft + strip.width <= panels.chat.aleft + panels.chat.width - 2, `inside the pane's top border: ${strip.aleft}+${strip.width}, the pane ${panels.chat.aleft}+${panels.chat.width}`);
+  v.current.screen.render(); const top = v.current.screen.lines[strip.atop].map(cell => cell[1]).join('');
+  assert.match(top, /1 waiting ─*┐$/, top);
+  click(v, strip, strip.getText().indexOf('Art') - 1); await until(() => v.current.sessionView === 'artifacts', 'a click on Art');
+});
+
+// A one-time schedule that has run has no next run to resume: its Schedule tab offered p resume,
+// and p only said it could not. The key bar offers no p, Enter on its Runs row picks a new time
+// (which runs it again), and p says that too.
+test("a one-time schedule that has run offers no resume: Enter on its Runs row picks a new time, and p says how", async t => {
+  const p = setup(t), loginItem = { install: () => ({ installed: true }), uninstall: () => ({ removed: true }) };
+  const before = new Date(Date.now() - 3600000), schedule = saveSchedule({ root: p.root, goal: 'Check one', when: parseWhen('in 1m', before) }, before);
+  // It ran: its timer turned it off (runDue in lib/schedules.mjs).
+  const file = path.join(personalDirectory(), 'schedules.json'), kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(kept.schedules.find(row => row.id === schedule.id), { enabled: false, nextRunAt: null, runs: 1, lastRunAt: new Date(before.getTime() + 60000).toISOString() });
+  fs.writeFileSync(file, JSON.stringify(kept));
+  const { repo } = liveTask(p.root, { id: '1', goal: 'Check one', state: 'answered' });
+  saveTask(repo, { ...readTask(repo, '1'), scheduleId: schedule.id });
+  const v = await view(t, { repo: p.repo, conductor: false, startConductor: () => true, loginItem }), panels = v.current.panels;
+  const tab = () => panels.scheduleList.items.map(item => item.getText().trimEnd().replace(/ {2,}/g, '  '));
+  await selectRow(v, /✓ ◷ Check one/);
+  v.input.write('t'); await until(() => v.current.sessionView === 'schedule' && v.current.screen.focused === panels.scheduleList, 't, its Schedule tab');
+  assert.deepEqual([tab()[1], tab()[3]], ['Next run  none, it has run', 'Runs  no more']);
+  await until(() => /enter change when {2}r run now {2}x delete/.test(panels.keys.getText()), 'its keys, with no p');
+  v.input.write('p'); await until(() => /That one-time run has passed\. Change When to run it again, or delete it\./.test(panels.status.getText().replace(/\s+/g, ' ')), 'p says how to run it again');
+  assert.equal(listSchedules().find(row => row.id === schedule.id).enabled, false);
+  panels.scheduleList.select(3); await until(() => /^enter change when {2}r run now {2}x delete/.test(panels.keys.getText().trim()), 'Enter on Runs picks a new time');
+  v.input.write('\r'); await until(() => modal(v, 'When'), 'the times');
+});
+
+// The owner's open item: Kanban cards were cut. At 120 columns a card that waits for his check
+// cut its title to fit check it beside it, so cards whose titles start alike read the same
+// ("Seeded session…  check it"). Those give check it up and show their titles; one whose cut
+// title is its own keeps it.
+test('on the Kanban, cards whose titles cut for check it would read the same show their titles instead', async t => {
+  const p = setup(t);
+  for (const [id, goal] of [['1', 'Seeded session 1: check the coupon rules'], ['2', 'Seeded session 2: check the coupon rules'], ['3', 'Fix the login page redirect loop']]) liveTask(p.root, { id, goal, state: 'answered' });
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels;
+  v.output.columns = 120; v.output.rows = 40; v.output.emit('resize'); await until(() => v.current.screen.width === 120, '120 columns');
+  await send(v, '/kanban');
+  const cards = () => panels.kanbanLists[2].items.map(item => item.getText().trimEnd()).sort();
+  await until(() => v.current.view === 'kanban' && cards().length === 3, 'the three under Needs you');
+  assert.deepEqual(cards(), ['Fix the login…  check it', 'Seeded session 1: check…', 'Seeded session 2: check…']);
 });
 
 // The owner on 2026-11-15: a session whose Task had no artifact had no Artifacts tab, so nothing
@@ -6346,6 +6574,8 @@ test('an approval\'s letters work as its line says: n, a or f typed in the sessi
 // Approvals you give once: a beside y and n shows the rule, asks where, keeps it and allows.
 test('a beside y and n keeps the rule for this project and allows what it covers; the never list and teammates get no a; /permissions rules lists and removes', { timeout: 40000 }, async t => {
   const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels, status = () => panels.status.getText().replace(/\s+/g, ' '), chat = () => panels.chat.getText(), keys = () => panels.keys.getText();
+  // The project as the app names it: ~ for the home folder only when the project is in it.
+  const home = os.homedir(), shown = p.root.startsWith(`${home}${path.sep}`) ? `~${p.root.slice(home.length)}` : p.root;
   const answer = id => { const file = path.join(approvalsDir(), `${id}.answer.json`); return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).decision : null; };
   const wants = (id, taskId, command, rules = 'saved') => requestApproval({ id, root: p.root, taskId, role: 'lead', vendor: 'claude', tool: 'Bash', input: { command, dangerouslyDisableSandbox: true }, cwd: p.root, access: 'read', rules });
   const began = new Date().toISOString(), owner = { pid: process.pid, identity: processIdentity(process.pid) };
@@ -6362,7 +6592,7 @@ test('a beside y and n keeps the rule for this project and allows what it covers
   // a shows the rule in plain words and asks where; Esc keeps nothing.
   click(v, panels.chat, 4, 1); await until(() => v.current.screen.focused === panels.chat, 'the chat is focused');
   v.input.write('a'); await until(() => modal(v, 'Always allow'), 'where');
-  assert.deepEqual(dialogRows(v, 'Always allow').map(row => row.trim().replace(/\s+/g, ' ')), [`This project ${p.root.replace(os.homedir(), '~')}`, 'All my projects']);
+  assert.deepEqual(dialogRows(v, 'Always allow').map(row => row.trim().replace(/\s+/g, ' ')), [`This project ${shown}`, 'All my projects']);
   assert.match(modal(v, 'Always allow').children.map(child => child.getText?.() ?? '').join('\n').replace(/\s+/g, ' '), /Run npm test, with any arguments, also outside the sandbox, without asking\. Push, tag, merge, deploy and publish stay blocked outside Full access\./);
   v.input.write('\x1b'); await until(() => !modal(v, 'Always allow'), 'cancelled');
   assert.equal(answer('run-3-a'), null); assert.deepEqual(readStore().rules, []);
@@ -6399,7 +6629,7 @@ test('a beside y and n keeps the rule for this project and allows what it covers
   assert.deepEqual(dialogRows(v, 'Allowed without asking').map(row => row.replace(/\s+/g, ' ')), [
     '1. on Read and search files in the project · all projects', '2. on Git read commands: status, diff, log, show, branch, blame, inside the sandbox · all projects',
     "3. on The project's own test, lint, typecheck, format and build scripts, inside the sandbox · all projects",
-    `4. Run npm test, with any arguments, also outside the sandbox · This project: ${p.root.replace(os.homedir(), '~')}`]);
+    `4. Run npm test, with any arguments, also outside the sandbox · This project: ${shown}`]);
   v.input.write('\x1b[B'); v.input.write('\x1b[B'); v.input.write('x');
   await until(() => /Turned off: The project's own test, lint/.test(status()) && /^3\. off/.test(dialogRows(v, 'Allowed without asking')[2] ?? ''), 'a default turned off, the list stays');
   v.input.write('o'); await until(() => /Turned on: The project's own/.test(status()) && /^3\. on/.test(dialogRows(v, 'Allowed without asking')[2] ?? ''), 'and on again');
@@ -6877,9 +7107,9 @@ test('Usage shows each account with the usage its sessions reported, r checks ag
   assert.match(text(), /^Codex {5}▾ owner@example.invalid · Team · active\n {53}5h █░{5} {2}18% +\d[^\n]*\n {53}wk █{4}░░ {2}62% +\d[^\n]*\n/m);
   assert.match(text(), /^Antigravity \(agy\) not signed in for ELU · s signs in\n─{76}\nGrok Build {2}not installed\n\nTop agents today\nNo agent has run today\.$/m);
   assert.ok(panels.usageList.items.every(item => item.getText().length <= 76), 'every line fits the pane');
-  // A session on Claude Code reports its windows. r checks again now and records them with the account.
+  // A session on Claude Code reports its windows, with the account they were read for. r checks again now and records them with the account.
   const saved = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
-  fs.writeFileSync(usageFile, JSON.stringify({ ...saved, claude: { observedAt: new Date().toISOString(), fiveHour: null, weekly: { usedPercent: 12, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } }));
+  fs.writeFileSync(usageFile, JSON.stringify({ ...saved, claude: { observedAt: new Date().toISOString(), fiveHour: null, weekly: { usedPercent: 12, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, account: 'owner@example.invalid' } }));
   panels.usageList.focus(); await until(() => v.current.screen.focused === panels.usageList, 'list focused');
   assert.match(panels.keys.getText(), /enter use {2}a add account {2}x forget {2}d details {2}r refresh/);
   const recorded = () => JSON.parse(fs.readFileSync(accountsFile, 'utf8')).rows.find(row => row.vendor === 'claude' && row.account === 'owner@example.invalid')?.usage?.weekly?.usedPercent;
@@ -7040,6 +7270,9 @@ function twoClaudeAccounts(t) {
 // cursor stays on the line it was on, so Enter does what the key bar said before the reading.
 test('Usage: a reading that adds lines over the cursor, or takes them away, leaves the cursor on its line: a setting, the vendor\'s line of keys, the line of Top agents', { timeout: 40000 }, async t => {
   const { p, fake } = twoClaudeAccounts(t), soon = Math.floor(Date.now() / 1000) + 3600;
+  // ELU runs on the sign-in the tab reads, as it does outside tests: a reading that names that
+  // account is the one the tab is drawn again for (usageSnapshot).
+  environment(t, { CLAUDE_CONFIG_DIR: fake.env.CLAUDE_CONFIG_DIR });
   recordAccount('claude', 'second@example.invalid', 'Pro', null);
   const v = await view(t, { repo: p.repo, usage: fake }), panels = v.current.panels, list = panels.usageList;
   const rows = () => list.items.map(item => item.getText()), rowOf = pattern => rows().findIndex(row => pattern.test(row)), status = () => panels.status.getText(), keys = () => panels.keys.getText().trim();
@@ -7049,7 +7282,7 @@ test('Usage: a reading that adds lines over the cursor, or takes them away, leav
   // On a setting. The owner's account reports its two windows: two more lines over the cursor.
   list.select(rowOf(/Use paid extra usage/)); await until(() => /Use paid extra usage/.test(cursor()) && /^enter turn on/.test(keys()), 'the cursor on the setting');
   const usageFile = path.join(personalDirectory(), 'usage.json'), at = list.selected;
-  fs.writeFileSync(usageFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(usageFile, 'utf8')), claude: { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 8, resetsAt: soon }, weekly: { usedPercent: 41, resetsAt: soon + 86400 } } }));
+  fs.writeFileSync(usageFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(usageFile, 'utf8')), claude: { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 8, resetsAt: soon }, weekly: { usedPercent: 41, resetsAt: soon + 86400 }, account: 'owner@example.invalid' } }));
   await until(() => rowOf(/ 41% /) >= 0, 'the reading drawn with no key pressed'); await nextDraw(v);
   assert.match(cursor(), /Use paid extra usage {7}off$/, rows().join('\n')); assert.equal(list.selected, at + 2); assert.match(keys(), /^enter turn on/);
   v.input.write('\r'); await until(() => /An account at its limit goes on with paid extra usage\./.test(status()), 'Enter turns on the setting the cursor was on');
@@ -7442,7 +7675,9 @@ test('Usage: Antigravity and Grok Build show their sign-in before their one-time
   await until(() => /^Antigravity \(agy\) signed in · Full access only \(c checks it\)$/m.test(text()), 'Antigravity signed in', 20000);
   assert.match(text(), /^Grok Build {2}\(grok\) signed in · Full access only \(c checks it\)$/m);
   assert.doesNotMatch(text(), /Full access only until checked/);
-  assert.deepEqual(calls().filter(call => ['agy', 'grok'].includes(call.vendor)).map(call => [call.vendor, call.args]), [['agy', ['--version']], ['agy', ['--help']], ['agy', ['-p', '/usage', '--output-format', 'json']]], 'Grok was not run; Antigravity was asked only for its release, help and sign-in');
+  // The tab's usage check reads Antigravity's limits as its sign-in is read, and Grok Build's plan
+  // with grok usage: neither is a message or a check.
+  assert.deepEqual([...new Set(calls().filter(call => ['agy', 'grok'].includes(call.vendor)).map(call => `${call.vendor} ${call.args.join(' ')}`))].sort(), ['agy --help', 'agy --version', 'agy -p /usage --output-format json', 'grok usage'], 'Grok was asked only for its plan; Antigravity only for its release, help and sign-in');
   assert.equal(conformanceState('grok'), null);
   // c on the Grok line: the same check a first message runs, its steps under the vendor as it goes.
   panels.usageList.focus(); await until(() => v.current.screen.focused === panels.usageList, 'list focused');
@@ -7805,7 +8040,8 @@ test('Usage on a Mac: Antigravity says it is not signed in for ELU at once, c of
   // A browser that opens records the link it was given.
   const openers = path.join(p.parent, 'openers'), opened = path.join(p.parent, 'opened.log'); fs.mkdirSync(openers);
   for (const name of ['open', 'xdg-open']) fs.writeFileSync(path.join(openers, name), `#!/bin/sh\necho "$@" >> ${JSON.stringify(opened)}\n`, { mode: 0o755 });
-  environment(t, { PATH: `${process.env.PATH}${path.delimiter}${openers}` });
+  // First on PATH, ahead of the computer's own, which the stand-in agy never runs.
+  environment(t, { PATH: `${openers}${path.delimiter}${process.env.PATH}` });
   // Grok Build signed out, its login on: the owner never ran grok, so there is no ~/.grok.
   fs.writeFileSync(fakeFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(fakeFile, 'utf8')), grok: { login: true, browser: true } }));
   fake.vendors = () => detect(p.root, { ...process.env, HOME: fake.home });
@@ -8738,6 +8974,8 @@ async function approveFrom(t, opened) {
   saveTask(p.homeRepo, { ...readTask(p.homeRepo, done.id), origin: TEAMMATE, state: 'needs_input', result: { outcome: 'needs_input', summary: 'Part done.', question: 'Go on?', choices: [], comments: [], responses: [] } });
   fs.writeFileSync(path.join(done.worktree, 'src/coupon.mjs'), 'export const normalize = (value) => value;\n');
   const v = await view(t, { repo: opened === 'home' ? p.homeRepo : repository(p.web) });
+  // The session is the home folder's: opened in the repository, Sessions lists it under All projects.
+  if (opened !== 'home') await showAll(v);
   await openTask(v, /Uppercase coupons/);
   const runs = readTask(p.homeRepo, done.id).runs.length;
   await send(v, 'I approve');
@@ -9566,6 +9804,25 @@ test('a change the bot that oversees made to his decisions shows as his, via the
   v.input.write('\x1b'); await until(() => !modal(v, 'Task'), 'closed');
 });
 
+// A new goal from /done (Keep open, new goal) changes the Task in place and keeps the earlier
+// goal in it (lib/plan.mjs setGoal). Ctrl+T showed only the new goal; it shows the goal it has
+// now, then each earlier goal as it was, until he set the next, with what was met of it.
+import { setGoal } from '../lib/plan.mjs';
+test('Ctrl+T after a new goal from /done: the Task shows the goal it has now, then the earlier goal as it was until he set the new one', { timeout: 30000 }, async t => {
+  const p = setup(t), TASK = { title: 'Uppercase coupons', description: 'Make normalize return upper case.', goal: 'Coupon codes compare equal whatever their case.', objectives: ['normalize returns the code in upper case', 'The coupon test passes'], priority: 'medium', severity: 'low' };
+  liveTask(p.root, { id: '3', goal: 'Uppercase coupon codes', state: 'ready' });
+  proposeTask(p.repo, '3', TASK); approvePlan(p.repo, '3'); reportProgress(p.repo, '3', { met: [1, 2], evidence: [[1, 'src/coupon.mjs returns value.toUpperCase()']] });
+  const replaced = setGoal(p.repo, '3', { goal: 'Coupons ignore surrounding spaces', objectives: ['normalize removes the spaces', 'a test covers the spaces'] }).goals[0].at;
+  const v = await view(t, { repo: p.repo, conductor: false }), panels = v.current.panels;
+  await openTask(v, /Uppercase coupons/);
+  panels.ask.focus(); await until(() => panels.ask.__listener, 'the message box reads');
+  v.input.write('\x14'); await until(() => modal(v, 'Task'), 'Ctrl+T opens its Task');
+  const shown = dialogRows(v, 'Task').map(row => row.trimEnd()).filter(row => row);
+  assert.deepEqual(shown.slice(shown.indexOf('Goal'), shown.indexOf('Checklist')), ['Goal', 'Coupons ignore surrounding spaces', 'Objectives · 0 of 2 met', '  · normalize removes the spaces', '  · a test covers the spaces',
+    `Earlier goal · until ${clockTime(Date.parse(replaced))}`, TASK.goal, 'Objectives · 2 of 2 met', '  ✓ normalize returns the code in upper case', '    src/coupon.mjs returns value.toUpperCase()', '  ✓ The coupon test passes'], shown.join('\n'));
+  v.input.write('\x1b'); await until(() => !modal(v, 'Task'), 'closed');
+});
+
 // A session at work takes a new goal from the owner (lib/owner-check.mjs keepOpen): its Task
 // says it works and has New goal, and /done offers only that. The editor starts from its goal
 // and objectives as they are, so he adds or changes lines; what he saves is the Task's at once,
@@ -9798,6 +10055,45 @@ test('Agents in the header lists the session\'s agents, and opens one agent\'s t
   // At 80 columns every row still fits its pane.
   await sized(v, 80, 24); v.input.write('\x01'); await until(() => v.current.sessionView === 'agents' && shown().some(line => /Find the coupon/.test(line)), 'at 80 columns').catch(error => { throw new Error(`${error.message}: ${v.current.sessionView} ${panels.status.getText()} ${shown().join('\n')}`); });
   assert.ok(panels.agents.getText().split('\n').every(line => columns(line) <= panels.agents.width - 2), 'no row wraps');
+});
+
+// At 80 columns, with more agents than the pane shows: a click on the pane's border, under the
+// rows in view or over them beside the tab names, opens no agent out of view. A sub-agent named
+// after a long Task description keeps its model's tag on its thread's first line, and no line of
+// the thread is wider than the pane: the tag was cut to "so" and ran into the scrollbar.
+test('Agents: a click on the border opens no agent out of view, and a long name keeps its model on its thread\'s first line', { timeout: 30000 }, async t => {
+  const p = setup(t);
+  const { repo } = liveTask(p.root, { id: '3', goal: 'Uppercase coupon codes', state: 'ready', activeRole: null });
+  const long = 'Investigate why coupon codes typed in lower case are refused at checkout and fix the comparison';
+  const log = path.join(taskDir(repo, '3'), 'lead-1.jsonl'), at = new Date(Date.now() - 30 * 60000).toISOString(), said = (content, parent = null, model = 'claude-opus-5-5') => ({ type: 'assistant', message: { id: `msg_${Math.random().toString(36).slice(2)}`, model, content }, parent_tool_use_id: parent });
+  const records = [{ type: 'system', subtype: 'init', model: 'claude-opus-5-5' }];
+  for (let n = 1; n <= 12; n++) {
+    const id = `toolu_${n}`, part = `Look at part ${n} of the checkout.`;
+    records.push(said([{ type: 'tool_use', id, name: 'Task', input: { description: n === 1 ? long : `Check part ${n}`, prompt: part } }]));
+    records.push({ type: 'user', message: { content: [{ type: 'text', text: part }] }, parent_tool_use_id: id });
+    records.push(said([{ type: 'text', text: `Part ${n} is fine.` }], id, 'claude-sonnet-5'));
+    records.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: `Part ${n} is fine.` }] }] }, parent_tool_use_id: null });
+  }
+  records.push({ type: 'result', subtype: 'success', total_cost_usd: 0.42, structured_output: { summary: 'Codes are upper case now.' } });
+  fs.writeFileSync(log, records.map(row => JSON.stringify(row)).join('\n') + '\n');
+  saveTask(repo, { ...readTask(repo, '3'), runs: [{ role: 'lead', vendor: 'claude', logFile: log, code: 0, startedAt: at, at, model: 'claude-opus-5-5', asked: 'opus', effort: 'high' }] });
+  const v = await view(t, { repo: p.repo, conductor: false }), panels = v.current.panels, agents = panels.agents;
+  const shown = () => agents.getText().split('\n').map(line => line.replace(/┃\s*$/, '').trimEnd()), opened = () => /esc agents/.test(panels.keys.getText());
+  await openTask(v, /Uppercase coupon/);
+  v.input.write('\x01'); await until(() => v.current.sessionView === 'agents' && shown().some(line => /Check part 2/.test(line)), 'its agents');
+  assert.ok(!shown().some(line => /Check part 12/.test(line)), `more agents than show:\n${shown().join('\n')}`);
+  // The bottom border, under the last row in view.
+  click(v, agents, 10, agents.height - 1); await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok(!opened(), `no thread opened:\n${shown().join('\n')}`);
+  // Scrolled to the end: the top border, beside the tab names, over the first row in view.
+  v.input.write('\x1b[F'); await until(() => shown().some(line => /Check part 12/.test(line)), 'the last agent');
+  click(v, agents, agents.width - 2, 0); await new Promise(resolve => setTimeout(resolve, 300));
+  assert.ok(!opened(), `no thread opened:\n${shown().join('\n')}`);
+  // The sub-agent with the long name: its thread's first line ends with its model, and fits.
+  v.input.write('\x1b[H'); v.input.write('\x1b[B'); await until(() => /^ +▌└ Investigate/.test(shown().filter(line => line.trim())[2] ?? ''), 'the cursor on it');
+  v.input.write('\r'); await until(opened, 'its thread'); v.input.write('\x1b[H');
+  await until(() => /^ *← Investigate why coupon codes .*… {2}sonnet 5$/.test(shown()[0]), `its first line:\n${shown().join('\n')}`);
+  assert.ok(agents.getText().split('\n').every(line => columns(line) <= agents.width - 2), `no line is wider than the pane:\n${agents.getText()}`);
 });
 
 // A session whose Task waits for the owner's yes: its Task says so with the keys that answer it,

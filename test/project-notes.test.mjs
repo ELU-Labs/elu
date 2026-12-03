@@ -13,6 +13,8 @@ import { head } from '../lib/peer/roster.mjs';
 import { peerFile } from '../lib/peer/paths.mjs';
 import { BINDING } from '../lib/peer/a2a.mjs';
 import { PeerDaemon } from '../lib/peer/daemon.mjs';
+import { waitLock } from '../lib/state.mjs';
+import { personalDirectory } from '../lib/util.mjs';
 
 // The owner's two computers, a laptop and a devbox, on one team, with no project shared yet.
 function ownComputers(t) {
@@ -30,6 +32,36 @@ test("a project's context is the owner's own text and a set of learned lines, pu
   assert.deepEqual(learned.map(row => row.line), ['- 2026-11-10: Use pnpm, not npm.', '- 2026-11-12: Keep replies short.']);
   assert.equal(composeContext(own, learned.map(row => row.line)), text);
   assert.equal(composeContext('', []), ''); assert.equal(composeContext('Only mine.', []), 'Only mine.\n');
+});
+
+// The daemon looks at every project's notes every 2 s. One nothing changed in since the last tick
+// is not read again: the record of every project's notes is not parsed and the settings lock is
+// not taken, so a tick costs little however many projects and notes there are, and never holds
+// up another ELU command's edit. After a change to any project's notes, each is read once more.
+test('a tick reads again only the notes of a project that changed, and never waits for the settings lock for one that did not', t => {
+  const { laptop } = ownComputers(t);
+  on(laptop, () => {
+    const projects = [registeredProject(t), registeredProject(t), registeredProject(t)];
+    saveInstructions(projects[0].root, 'Use pnpm, not npm.');
+    saveContext(projects[1].root, 'The API lives in src/.\n\n## Learned from you\n\n- 2026-11-10: Keep replies short.\n');
+    const first = notesTick({ me: laptop.key });
+    assert.equal(first.length, 3);
+    assert.deepEqual(notesTick({ me: laptop.key }), first);
+    const store = path.join(personalDirectory(), 'project-notes.json'), read = fs.readFileSync;
+    let reads = 0; fs.readFileSync = (file, ...rest) => { if (file === store) reads++; return read(file, ...rest); };
+    // Another ELU command holds the settings lock all through the tick.
+    const release = waitLock({ state: personalDirectory() }, 'project-settings'), errors = [], started = Date.now();
+    let again; try { again = notesTick({ me: laptop.key, log: line => errors.push(line) }); } finally { release(); fs.readFileSync = read; }
+    assert.deepEqual(errors, []);
+    assert.equal(reads, 0, 'the record of every project\'s notes is not read again');
+    assert.ok(Date.now() - started < 500, 'no lock is waited for');
+    assert.deepEqual(again.map(project => project.notes), first.map(project => project.notes));
+    // A change is read at the next tick, and the project it is in is read again.
+    saveInstructions(projects[2].root, 'Write tests first.');
+    const next = notesTick({ me: laptop.key }), of = project => next.find(row => fs.realpathSync(row.root) === fs.realpathSync(project.root)).notes;
+    assert.deepEqual(projects.map(project => of(project).instructions.text), ['Use pnpm, not npm.\n', '', 'Write tests first.\n']);
+    assert.deepEqual(of(projects[1]).learned.map(row => row.line), ['- 2026-11-10: Keep replies short.']);
+  });
 });
 
 test('an edit of the context in the Projects tab keeps a line learned while it was open, and takes out only the lines he took out', t => {

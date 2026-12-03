@@ -731,7 +731,7 @@ test('settings changed while a turn holds the session wait beside the record, re
   f.controller.setBudget(id, null); assert.equal(readTask(repo, id).budgetUsd, undefined, 'a limit taken away mid-turn is away');
   // The turn saves its own copy: the changes are in the record and in its copy, and no longer beside it.
   held.messages.push({ at: new Date().toISOString(), text: 'More.' }); saveTask(repo, held); release();
-  assert.equal(held.permissions, 'full'); assert.equal(record().permissions, 'full'); assert.equal(record().messages.at(-1).text, 'More.');
+  assert.equal(held.permissions, 'full'); assert.equal(record().permissions, 'full'); assert.equal(readTask(repo, id).messages.at(-1).text, 'More.');
   assert.equal(record().budgetUsd, undefined); assert.deepEqual(record().bots, []); assert.deepEqual(record().folders, [fs.realpathSync(f.work)]);
   assert.equal(fs.existsSync(beside), false);
   // What the turn itself changed is kept when the owner changed something else meanwhile.

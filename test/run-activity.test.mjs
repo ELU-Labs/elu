@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runSteps, endedSteps, runsOfEntries, runSeconds } from '../lib/run-activity.mjs';
-import { stepLines, stepsLine, STEPS_LINE, workedFor, workingSteps } from '../lib/terminal-visuals.mjs';
+import { stepLines, stepsLine, STEPS_LINE, turnStepLines, workedFor, workingSteps } from '../lib/terminal-visuals.mjs';
 import { temp } from './helpers.mjs';
 
 // The owner asked why he sees nothing of what the model thinks and does while it works.
@@ -30,6 +30,24 @@ test('logs read in turn beyond what is kept are not read again while they stay t
   const other = path.join(dir, 'other.log'); said(other, 'Run x.'); fs.renameSync(other, files[1]);
   assert.deepEqual(plain(runSteps(files[1])), [['text', 'Run x.']]);
   assert.deepEqual(opened, ['bot-0.log', 'bot-1.log']);
+});
+// A job started again under its name makes its log again, and the file system often gives the
+// new log the old one's inode: the Agents tab read it on from the old one's end, and showed the
+// old one's steps, or none.
+test('a log made again under its name with the old one\'s inode is read from its start, as long as the old one or longer', t => {
+  const dir = temp(t), file = path.join(dir, 'output.log'), ino = () => fs.statSync(file).ino;
+  const said = text => `${JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text } })}\n`;
+  fs.writeFileSync(file, said('Part 2900 passes.')); const first = ino();
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Part 2900 passes.']]);
+  // Written over where it is, so the inode is the old one's for certain.
+  fs.writeFileSync(file, said('Checking the whole part again.')); assert.equal(ino(), first);
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part again.']]);
+  // As long as the one before to the byte: only its time says it was written.
+  fs.writeFileSync(file, said('Checking the whole part twice.')); fs.utimesSync(file, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part twice.']]);
+  // The same log grown is still read on from where the last read stopped.
+  fs.appendFileSync(file, said('Done.').replace('"i1"', '"i2"'));
+  assert.deepEqual(plain(runSteps(file)), [['text', 'Checking the whole part twice.'], ['text', 'Done.']]);
 });
 test('Claude Code: thoughts, each tool call and how it ended, the text on the way and the plan; never the reply', t => {
   const dir = temp(t), cwd = path.join(dir, 'repo'), file = path.join(dir, 'lead.log');
@@ -364,4 +382,61 @@ test('a turn that ended with no reply stays where it happened: before the messag
   // Ended in the very millisecond of the first message: not older than it.
   assert.deepEqual(runsOfEntries([first], [run('lead', 2, 3, { stopped: true })]).after.length, 1);
   assert.deepEqual(runsOfEntries([first], [run('lead', 1, 2, { stopped: true })]).after, []);
+});
+
+// A quick follow-up: the owner's next message came within a second of the reply, and its turn
+// ended soon after. Each reply owns the turn that wrote it; the next turn's steps are never
+// folded under the reply before it. A message the running turn read (during) or answered beside
+// it (beside) started no turn: the run that ended after it is still the reply's.
+test('a quick second turn has its own steps: a run that ended after the next message is that message\'s turn\'s', () => {
+  const at = (seconds, ms = 0) => new Date(Date.UTC(2026, 11, 3, 4, 6, seconds, ms)).toISOString(), run = (start, end, key) => ({ role: 'lead', startedAt: start, at: end, key });
+  const first = run(at(36, 100), at(37, 334), 'run1.log'), second = run(at(38, 100), at(38, 332), 'run2.log');
+  const asked = { role: 'You', at: at(36, 100), text: 'What is in the repo' }, reply = { role: 'Opus', lead: true, at: at(37, 334), text: 'Quick answer.' };
+  const again = { role: 'You', at: at(38, 50), text: 'And again' }, answer = { role: 'Opus', lead: true, at: at(38, 332), text: 'Quick answer.' };
+  const { owned, left } = runsOfEntries([asked, reply, again, answer], [first, second]);
+  assert.deepEqual(owned.get(reply), [first]); assert.deepEqual(owned.get(answer), [second]); assert.deepEqual(left, []);
+  assert.equal(runSeconds(owned.get(reply)), 1);
+  // Sent more than five seconds later, as before.
+  const later = { ...again, at: at(44) }, laterAnswer = { ...answer, at: at(45) }, third = run(at(44, 100), at(45), 'run3.log');
+  const apart = runsOfEntries([asked, reply, later, laterAnswer], [first, third]);
+  assert.deepEqual(apart.owned.get(reply), [first]); assert.deepEqual(apart.owned.get(laterAnswer), [third]);
+  // The reply is noted a moment before its run ends; a message the turn read or one answered beside it in that moment starts no turn.
+  const early = { ...reply, at: at(37, 200) };
+  for (const extra of [{ during: true }, { beside: true }]) {
+    const read = { ...again, at: at(37, 250), ...extra }, placed = runsOfEntries([asked, early, read], [first]);
+    assert.deepEqual(placed.owned.get(early), [first], JSON.stringify(extra));
+  }
+});
+
+// With every turn's steps open (ctrl+o) the chat draws them all on every redraw, about three
+// times a second while a turn works: 60 turns of 88 steps took about 60 ms a draw, every row
+// wrapped and inked again with nothing changed. The rows are counted here by the text
+// replacements their inking makes (each row is cleaned of secrets and control characters).
+function replacements(work) {
+  const real = RegExp.prototype[Symbol.replace]; let count = 0;
+  RegExp.prototype[Symbol.replace] = function (...args) { count++; return real.apply(this, args); };
+  try { return { value: work(), count }; } finally { RegExp.prototype[Symbol.replace] = real; }
+}
+test('opened steps are wrapped once: a turn that ended for each width, a working turn only for what changed since its last draw', () => {
+  const step = at => Object.freeze(at % 2 ? { kind: 'tool', status: 'ok', text: `Read: src/module-${at}.mjs`, seconds: 3 } : { kind: 'thinking', text: `Thought ${at}: the codes should compare in upper case, so normalize must change before the tests run again.` });
+  const steps = Array.from({ length: 200 }, (_, at) => step(at)), lists = [Object.freeze(steps.slice(0, 120)), Object.freeze(steps.slice(120))];
+  const first = turnStepLines(lists, { width: 60, colour: true });
+  assert.match(first, /Thought 0: the codes/); assert.match(first, /Read: src\/module-199\.mjs/);
+  const again = replacements(() => turnStepLines(lists, { width: 60, colour: true }));
+  assert.equal(again.value, first);
+  assert.ok(again.count < 10, `a turn that ended and did not change is not inked again (${again.count} replacements for 200 steps)`);
+  // Another width wraps it again, and so does the same turn with another run's steps.
+  assert.notEqual(turnStepLines(lists, { width: 40, colour: true }), first);
+  const more = [...lists, Object.freeze([step(201)])];
+  assert.match(turnStepLines(more, { width: 60, colour: true }), /Read: src\/module-201\.mjs/);
+  assert.equal(turnStepLines(lists, { width: 60, colour: false }), stepLines(steps, { width: 60, colour: false }));
+  // A working turn's log read again gives new objects for the same steps: only the new step and
+  // the call still running are drawn again, and the rows are what they would be drawn afresh.
+  const now = Date.now(), running = { kind: 'tool', status: 'running', text: 'Run: npm test', since: now - 130000 }, shown = () => true;
+  const before = workingSteps([...steps.map(row => ({ ...row })), running], { width: 60, colour: true, now, shown });
+  const grown = [...steps.map(row => ({ ...row })), { ...running }, { kind: 'text', text: 'The tests pass now.' }];
+  const next = replacements(() => workingSteps(grown, { width: 60, colour: true, now, shown }));
+  assert.ok(next.count < 200, `only what changed is inked again (${next.count} replacements for 202 steps)`);
+  assert.equal(before.split('\n').slice(1, -1).join('\n'), first, 'the rows kept are the rows drawn afresh');
+  assert.ok(next.value.startsWith(`${before}\n`)); assert.match(next.value.split('\n').at(-1), /The tests pass now\./);
 });
