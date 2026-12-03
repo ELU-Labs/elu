@@ -2713,6 +2713,11 @@ test('slash commands filter as typed and Tab completes without calling a model',
   await until(() => !palette.hidden, 'filtered command menu');
   assert.deepEqual(offered(), ['/agent Add an agent to this session, change one, or take one out', '/agents Show who is in this session']);
   assert.equal(palette.height, 4);
+  // The list lies edge to edge over the panes under it: its sides are theirs, so no side or
+  // corner of a pane shows beside it.
+  v.current.screen.render(); const W = v.current.screen.width, drawn = screenRows(v).slice(palette.atop, palette.atop + palette.height);
+  assert.deepEqual([palette.aleft, palette.width], [0, W]);
+  drawn.forEach((row, index) => assert.match(row, index === 0 ? /^┌.*┐$/ : index === drawn.length - 1 ? /^└.*┘$/ : /^│[^│┘].*[^│┘]│$/, drawn.join('\n')));
   const frames = [{ title: 'Type / to discover and filter commands', text: v.frame() }];
   v.input.write('\t'); await until(() => v.current.panels.ask.getValue() === '/agent ', 'Tab completion');
   // After the name, the list offers the next word; Esc closes it and Enter runs what is typed.
