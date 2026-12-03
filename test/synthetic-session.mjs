@@ -3,7 +3,8 @@
 // days with keep going on and two reviewing bots, and was still running. Its record held 4,474
 // messages (13.1 MB, most of them bot and model texts kept whole), 4,314 runs (510 of the
 // model, 1,966 and 1,838 of the two bots), 78 reviews of about 12 KB each and a 19.7 MB
-// task.json. Beside it: 2,643 job folders, 34 answers given beside a turn (all taken into the
+// task.json, which also held the reviews of 30 pull requests, 8 of the owner's decisions and 5
+// changes of them. Beside it: 2,643 job folders, 34 answers given beside a turn (all taken into the
 // record), about 1,100 run logs, the side folders of its bots' reviews of pull requests, and a
 // project of 157 sessions. scale multiplies everything that grows with the session's history;
 // the other sessions of the project stay as they are.
@@ -23,14 +24,15 @@ import { registerProject } from '../lib/projects.mjs';
 import { saveTask, taskDir, taskPlace } from '../lib/state.mjs';
 import { jobsDir } from '../lib/jobs.mjs';
 import { saveAside } from '../lib/message-aside.mjs';
-import { pullsFile } from '../lib/pull-reviews.mjs';
+import { OPEN_PULLS_KEPT, PULLS_KEPT, pullsFile } from '../lib/pull-reviews.mjs';
+import { CHANGES_KEPT, DECISIONS_MAX } from '../lib/owner-decisions.mjs';
 import { keepGoingFile } from '../lib/keep-going.mjs';
 import { checkProposal, proposeTask } from '../lib/plan.mjs';
 import { KEEP_GOING_TEXT } from '../lib/elu-sent.mjs';
 import { CAP_CARRY_TEXT } from '../lib/turn-limits.mjs';
 
 // The real session at 1x, as measured on 2026-12-03.
-export const REAL = Object.freeze({ messages: 4474, runs: 4314, leadRuns: 510, advisorRuns: 1966, reviews: 78, jobs: 2643, asides: 34, logs: 1116, pullRows: 380, sessions: 157 });
+export const REAL = Object.freeze({ messages: 4474, runs: 4314, leadRuns: 510, advisorRuns: 1966, reviews: 78, jobs: 2643, asides: 34, logs: 1116, pullRows: 380, sessions: 157, pullReviews: 30, ownerDecisions: 8, decisionChanges: 5 });
 export const BIG_ID = '113';
 export const BIG_GOAL = 'Synthetic long session';
 // Its approved Task's title, which the session goes by in the lists.
@@ -122,12 +124,18 @@ export function syntheticSession(repo, id = BIG_ID, { scale = 1, logBytes = 1500
   // Reviews: each bot's findings on a round of the change.
   const reviewRows = Array.from({ length: reviews }, (_, n) => ({ round: n + 1, role: n % 2 ? 'bot:pair' : 'bot:advisor', at: at(Math.floor(n * messages / reviews), messages), digest: hex(random, 64),
     result: { outcome: n % 5 ? 'changes_requested' : 'approved', summary: say(n, 400), comments: Array.from({ length: 8 }, (_, c) => ({ severity: c % 3 ? 'should_fix' : 'must_fix', file: `src/report/part-${c}.mjs`, line: 10 + c * 7, text: say(n * 10 + c, 1300) })) } }));
+  // Where each pull request's reviews stand (lib/pull-reviews.mjs pullSummary), the owner's
+  // decisions and the chat's line for each change of them, each up to what ELU keeps.
+  const heads = seeded(seed + 2), words = texts(seed + 3), pullReviews = Object.fromEntries(Array.from({ length: Math.min(count('pullReviews'), OPEN_PULLS_KEPT + PULLS_KEPT) }, (_, n) => [`https://github.com/sample/report/pull/${200 + n}`,
+    { number: 200 + n, repo: 'sample/report', head: hex(heads, 40), state: n % 4 ? null : 'MERGED', reviews: { advisor: { head: hex(heads, 40), mustFix: n % 3 }, pair: { head: hex(heads, 40), mustFix: 0 } } }]));
+  const ownerDecisions = Array.from({ length: Math.min(count('ownerDecisions'), DECISIONS_MAX) }, (_, n) => words(n, 280).replace(/\s+/g, ' '));
+  const decisionChanges = Array.from({ length: Math.min(count('decisionChanges'), CHANGES_KEPT) }, (_, n) => ({ at: at(Math.floor(n * messages / count('decisionChanges')), messages), text: `Updated the task: added "${words(n, 340).replace(/\s+/g, ' ')}".`, by: 'orchestrator' }));
   const leads = list.filter(run => run.role === 'lead'), last = leads.at(-1);
   const task = { id: String(id), goal, state, worktree: place.worktree, branch: place.branch, base, createdAt: new Date(from - 60000).toISOString(), origin: 'mine', permissions: 'full',
     runs: list, reviews: reviewRows, responses: [], messages: rows, sessions: { lead: last.session }, activeRole: state === 'running' ? 'lead' : null, activeLog: state === 'running' ? last.logFile : null,
     loop: Array.from({ length: 200 }, (_, n) => ({ at: at(messages - 200 + n, messages), text: `Fixed ${n % 7}`, loop: true })),
     evidence: { results: Array.from({ length: 6 }, (_, n) => ({ name: `check-${n}`, command: `npm run check-${n}`, code: 0, at: at(messages - 1, messages) })) },
-    agentChanges: [{ at: at(10, messages), text: 'Moved to Opus 5.5.' }], reply: { outcome: 'done', summary: say(1, 300) } };
+    agentChanges: [{ at: at(10, messages), text: 'Moved to Opus 5.5.' }], permissionChanges: [{ at: at(5, messages), from: 'ask', to: 'full' }], pullReviews, ownerDecisions, decisionChanges, reply: { outcome: 'done', summary: say(1, 300) } };
   saveTask(repo, task);
   // Its Task, approved, with keep going on: the conductor looks at it every 20 s.
   proposeTask(repo, id, checkProposal({ title: BIG_TITLE, description: say(2, 600), goal: say(3, 200), objectives: ['Reads each row once', 'Tests cover large files', 'Checks pass'], priority: 'high', severity: 'medium' }), { by: 'lead', startedBy: 'lead' });

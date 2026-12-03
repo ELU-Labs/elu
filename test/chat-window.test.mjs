@@ -80,8 +80,9 @@ test('a long session\'s chat says how many earlier messages there are, and pagin
   await until(() => /^\s*321 earlier messages\. Page up to load them\./m.test(shown(v)), 'the line over the newest 80');
   assert.equal(oldest(v), 161);
   assert.match(shown(v), /\[reply 200\] Part 200 adds up\./);
-  // Paged up to that line, 80 more are drawn above, and the oldest he had stays at the top.
-  for (let pages = 0; oldest(v) === 161 && pages < 200; pages++) { v.input.write('\x1b[5~'); await pause(20); }
+  // Paged up to that line, 80 more are drawn above, and the oldest he had stays at the top. He
+  // stops on the line: a press past it moves on from where they land (the test below).
+  for (let pages = 0; oldest(v) === 161 && pages < 200; pages++) { if (v.chat().childBase > 0) v.input.write('\x1b[5~'); await pause(20); }
   await until(() => oldest(v) === 121, 'the 80 before them');
   await until(() => /^\s*241 earlier messages\./m.test(shown(v)), 'the count of what is left');
   await pause(200);
@@ -99,7 +100,7 @@ test('a long session\'s chat says how many earlier messages there are, and pagin
   assert.match(shown(v), /^\s*161 newer messages\. Page down to load them\.\s*$/m);
   assert.doesNotMatch(shown(v), /\[reply 200\]/);
   // Paged down to that line, the newer ones are drawn below it, where he reads on.
-  for (let pages = 0; /161 newer messages/.test(shown(v)) && pages < 200; pages++) { v.input.write('\x1b[6~'); await pause(15); }
+  for (let pages = 0; /161 newer messages/.test(shown(v)) && pages < 200; pages++) { if (v.chat().getScrollPerc(true) < 100) v.input.write('\x1b[6~'); await pause(15); }
   await until(() => /^\s*81 newer messages\./m.test(shown(v)), 'the next 80 below');
   await pause(200);
   assert.ok(v.chat().getScrollPerc(true) < 100, 'not left at the end, where more would load at once');
@@ -108,6 +109,47 @@ test('a long session\'s chat says how many earlier messages there are, and pagin
   for (let pages = 0; (/newer message/.test(shown(v)) || v.chat().getScrollPerc(true) < 100) && pages < 600; pages++) { v.input.write('\x1b[6~'); await pause(15); }
   await until(() => oldest(v) === 161 && /^\s*321 earlier messages\./m.test(shown(v)), 'the newest 80 again');
   assert.match(shown(v), /\[reply 200\]/); assert.doesNotMatch(shown(v), /newer message/);
+});
+
+// Forty PgUp presses that arrived at once (a held key, or keys typed while a draw ran) were
+// drawn one by one: on a long session the screen held still for seconds. They are drawn
+// together now, and each still moves the chat a page: the ones past the line that counts the
+// earlier entries move on from where those land, so the burst ends where the same presses one
+// at a time end.
+test('PgUp presses that arrive together are drawn together, and end where the same presses one at a time end', { timeout: 120000 }, async t => {
+  // A tick each second, which draws everything again only every third while nothing changes.
+  let draws = 0;
+  const v = await open(t, 200, { refreshMs: 1000, onRender: () => { draws++; } });
+  await until(() => oldest(v) === 161, 'the newest 80');
+  const settled = async () => { for (let was = -1; was !== draws;) { was = draws; await pause(300); } };
+  const earlier = () => Number(/(\d+) earlier message/.exec(shown(v))?.[1] ?? 0), at = () => [topTurn(v), v.chat().childBase, earlier()];
+  const page = v.chat().height - v.chat().iheight - 1, PRESSES = 43;
+  await settled();
+  // Within the entries drawn: three presses at once move it three pages, in one draw.
+  const base = v.chat().childBase, before = draws;
+  assert.ok(base > 3 * page, `${base} lines above the end`);
+  v.input.write('\x1b[5~'.repeat(3));
+  assert.equal(draws, before, 'no draw while the keys are read');
+  await settled();
+  assert.equal(v.chat().childBase, base - 3 * page);
+  assert.ok(draws - before <= 2, `${draws - before} draws for the three (one, and a tick's)`);
+  // One at a time, past the line twice or more.
+  for (let n = 3; n < PRESSES; n++) { v.input.write('\x1b[5~'); await pause(40); }
+  await settled();
+  const one = at();
+  assert.ok(oldest(v) < 121, `the earlier entries drawn above, twice or more (oldest turn ${oldest(v)})`);
+  // Back at the end, then the same presses at once.
+  for (let pages = 0; (/newer message/.test(shown(v)) || v.chat().getScrollPerc(true) < 100 || oldest(v) !== 161) && pages < 600; pages++) { v.input.write('\x1b[6~'); await pause(15); }
+  await until(() => oldest(v) === 161 && v.chat().getScrollPerc(true) === 100, 'the newest 80 again');
+  await settled();
+  const start = draws;
+  v.input.write('\x1b[5~'.repeat(PRESSES));
+  assert.equal(draws, start, 'no draw while the keys are read');
+  await settled();
+  assert.deepEqual(at(), one, 'the same turn on the top row, the same line, the same count of earlier messages');
+  // A draw for the presses, one more each time 80 earlier entries were drawn above, and a tick's.
+  const loads = Math.ceil((321 - one[2]) / 80);
+  assert.ok(draws - start <= 2 + loads, `${draws - start} draws for ${PRESSES} presses, with ${loads} loads`);
 });
 
 test('a chat no longer than its newest entries has no line over it', { timeout: 60000 }, async t => {

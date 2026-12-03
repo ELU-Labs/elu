@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { temp } from './helpers.mjs';
 import { changeSettings, lock, readTask, saveTask, taskDir } from '../lib/state.mjs';
-import { BEFORE, forgetSession, listFile } from '../lib/session-store.mjs';
+import { BEFORE, MORE_LISTS, forgetSession, listFile } from '../lib/session-store.mjs';
 
 const STATE = fileURLToPath(new URL('../lib/state.mjs', import.meta.url));
 const conversation = (root, extra = {}) => ({ id: '7', kind: 'conversation', base: null, branch: null, worktree: root, goal: 'Long session', state: 'answered', createdAt: '2026-12-01T00:00:00.000Z', runs: [], messages: [], ...extra });
@@ -326,4 +326,103 @@ test('a list file is written again whole on a file system without hard links', t
   assert.notEqual(fs.statSync(file).ino, first, 'written again');
   assert.equal(fs.existsSync(`${file}.prev`), false);
   assert.equal(fresh(s.repo).runs[1].usage.costUsd, 69);
+});
+
+// The other fields that grow with a session's history, as a long session holds them: its pull
+// requests' reviews (a map by URL), the owner's decisions and their changes, its agents' changes
+// and its permission changes.
+const pull = n => [`https://github.com/owner/repo/pull/${n}`, { number: n, repo: 'owner/repo', head: String(n).padStart(40, 'a'), state: null, reviews: { advisor: { head: String(n).padStart(40, 'a'), mustFix: n % 3 } } }];
+const grown = () => ({ pullReviews: Object.fromEntries(Array.from({ length: 30 }, (_, n) => pull(n + 1))), ownerDecisions: ['Keep the tests green', 'Ask before deleting a branch'],
+  decisionChanges: [{ at: '2026-12-01T00:00:00.000Z', text: 'Updated the task: added "Keep the tests green".', by: 'orchestrator' }], agentChanges: [{ at: '1', text: 'Moved to Opus 5.5.' }], permissionChanges: [{ at: '1', from: 'ask', to: 'full' }] });
+
+test('the fields that grow with history are kept in files: a new message writes none of them, and a change to one pull request\'s reviews is one line', t => {
+  const s = setup(t, { messages: [message(1)], ...grown() });
+  saveTask(s.repo, s.task);
+  const file = path.join(s.dir(), 'task.json'), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([record.pullReviews, record.ownerDecisions, record.decisionChanges, record.agentChanges, record.permissionChanges], [{}, [], [], [], []]);
+  assert.deepEqual(record.listFiles, ['runs', 'messages']); assert.deepEqual(record.moreListFiles, MORE_LISTS);
+  assert.ok(fs.statSync(file).size < 1000);
+  assert.deepEqual(readTask(s.repo, '7'), s.task); assert.deepEqual(fresh(s.repo), s.task);
+  assert.deepEqual(Object.keys(fresh(s.repo).pullReviews), Object.keys(s.task.pullReviews));
+  const sizes = () => MORE_LISTS.map(key => fs.statSync(listFile(s.dir(), key)).size), before = sizes();
+  const task = readTask(s.repo, '7'); task.messages.push(message(2)); saveTask(s.repo, task);
+  assert.deepEqual(sizes(), before);
+  // The summary is set whole (lib/pull-reviews.mjs foldPulls): only the pull request that changed is written.
+  const again = readTask(s.repo, '7'), summary = JSON.parse(JSON.stringify(grown().pullReviews));
+  summary[pull(7)[0]].reviews.advisor.mustFix = 9; again.pullReviews = summary; saveTask(s.repo, again);
+  const added = fs.readFileSync(listFile(s.dir(), 'pullReviews'), 'utf8').slice(before[0]).trim().split('\n').map(row => JSON.parse(row));
+  assert.deepEqual(added, [{ n: 7, v: [pull(7)[0], summary[pull(7)[0]]] }]);
+  let read = fresh(s.repo);
+  assert.equal(read.pullReviews[pull(7)[0]].reviews.advisor.mustFix, 9); assert.deepEqual(Object.keys(read.pullReviews), Object.keys(summary));
+  // A setting's change adds its line; a list taken away takes its file with it.
+  changeSettings(s.repo, '7', task => { task.decisionChanges = [...task.decisionChanges, { at: '2', text: 'Updated the task: removed 2.', by: 'orchestrator' }]; task.ownerDecisions = task.ownerDecisions.slice(0, 1); });
+  const gone = readTask(s.repo, '7'); delete gone.pullReviews; saveTask(s.repo, gone);
+  read = fresh(s.repo);
+  assert.deepEqual([read.ownerDecisions, read.decisionChanges.length, read.pullReviews, read.messages.length], [['Keep the tests green'], 2, undefined, 2]);
+  assert.equal(fs.existsSync(listFile(s.dir(), 'pullReviews')), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).moreListFiles, MORE_LISTS.filter(key => key !== 'pullReviews'));
+});
+
+// ELU 0.1.66 kept these fields whole in task.json, beside its own lists in files; an ELU before
+// it kept the whole record there.
+test('a record ELU 0.1.66 or an earlier one saved has the fields that grow with history moved to files by its first save', t => {
+  const s = setup(t, { messages: [message(1), message(2)], ...grown() });
+  saveTask(s.repo, s.task);
+  const file = path.join(s.dir(), 'task.json'), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  Object.assign(record, grown()); delete record.moreListFiles;
+  for (const key of MORE_LISTS) fs.rmSync(listFile(s.dir(), key));
+  // A file left from before that task.json does not name is written again, not added to.
+  fs.writeFileSync(listFile(s.dir(), 'agentChanges'), `${JSON.stringify({ n: 1, v: { at: '0', text: 'left behind' } })}\n`);
+  fs.writeFileSync(file, JSON.stringify(record)); forgetSession(s.dir());
+  assert.deepEqual(fresh(s.repo), s.task);
+  const task = readTask(s.repo, '7'); task.state = 'idle'; saveTask(s.repo, task);
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([after.pullReviews, after.ownerDecisions, after.moreListFiles], [{}, [], MORE_LISTS]);
+  assert.deepEqual(fresh(s.repo), { ...s.task, state: 'idle' });
+  // A whole record.
+  const whole = setup(t, { messages: [message(1)], ...grown() });
+  fs.mkdirSync(whole.dir(), { recursive: true }); fs.writeFileSync(path.join(whole.dir(), 'task.json'), JSON.stringify(whole.task));
+  assert.deepEqual(readTask(whole.repo, '7'), whole.task);
+  const first = readTask(whole.repo, '7'); first.state = 'idle'; saveTask(whole.repo, first);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(whole.dir(), 'task.json'), 'utf8')).moreListFiles, MORE_LISTS);
+  assert.deepEqual(fresh(whole.repo), { ...whole.task, state: 'idle' });
+});
+
+// An earlier ELU reads each of them empty ([] or {}) and keeps moreListFiles as it read it.
+test('what an earlier ELU saves in the fields that grow with history is taken in once, and its whole map of pull requests is the map', t => {
+  const s = setup(t, { messages: [message(1)], ...grown() });
+  saveTask(s.repo, s.task);
+  const file = path.join(s.dir(), 'task.json'), older = JSON.parse(fs.readFileSync(file, 'utf8'));
+  older.ownerDecisions.push('Run the checks before a push'); older.decisionChanges.push({ at: '3', text: 'Updated the task: added "Run the checks before a push".', by: 'orchestrator' });
+  older.pullReviews = Object.fromEntries([pull(40)]); older.state = 'idle';
+  fs.writeFileSync(file, JSON.stringify(older));
+  const expect = read => {
+    assert.deepEqual(read.ownerDecisions, [...grown().ownerDecisions, 'Run the checks before a push']);
+    assert.equal(read.decisionChanges.length, 2); assert.deepEqual(read.pullReviews, Object.fromEntries([pull(40)]));
+  };
+  expect(fresh(s.repo));
+  const task = readTask(s.repo, '7'); task.messages.push(message(3)); saveTask(s.repo, task);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).pullReviews, {});
+  // Written once: the next save writes none of it again.
+  const map = listFile(s.dir(), 'pullReviews'), written = fs.statSync(map);
+  const next = readTask(s.repo, '7'); next.state = 'running'; saveTask(s.repo, next);
+  assert.deepEqual([fs.statSync(map).ino, fs.statSync(map).size], [written.ino, written.size]);
+  next.state = 'idle'; saveTask(s.repo, next);
+  // It saves again what it holds.
+  fs.writeFileSync(file, JSON.stringify(older)); forgetSession(s.dir());
+  expect(fresh(s.repo)); expect(readTask(s.repo, '7'));
+  assert.equal(fresh(s.repo).messages.length, 2);
+});
+
+// A later ELU may keep more of a record's fields in files: this one reads them as task.json
+// holds them, and keeps them named, so what it saves there the later one takes in.
+test('a list a later ELU keeps in a file stays named when this ELU saves the record', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const file = path.join(s.dir(), 'task.json'), later = JSON.parse(fs.readFileSync(file, 'utf8'));
+  later.laterList = []; later.moreListFiles = ['laterList']; fs.writeFileSync(file, JSON.stringify(later));
+  const task = readTask(s.repo, '7'); assert.deepEqual(task.laterList, []);
+  task.state = 'idle'; saveTask(s.repo, task);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([record.moreListFiles, record.laterList, record.state], [['laterList'], [], 'idle']);
 });
