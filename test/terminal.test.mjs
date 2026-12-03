@@ -4397,6 +4397,15 @@ test('/slots says there is no limit until it sets one; past the limit a session 
   }
 });
 
+// His own message shows as he typed it: stars and backticks are part of what he wrote (an
+// exponent, a command), never Markdown taken out of it, and a copy of it is the same.
+test('his own message keeps its stars and backticks: x**2 + y**2 and `npm test` show as typed', { timeout: 40000 }, async t => {
+  const p = setup(t), v = await view(t, { repo: p.repo }), panels = v.current.panels, chat = () => panels.chat.getText().replace(/^\s*┃ ?/gm, '').replace(/\s+/g, ' ');
+  await send(v, 'Explain: x**2 + y**2, also 2**10 and 3**4, and run `npm test` please');
+  await until(() => /Explain: x\*\*2 \+ y\*\*2, also 2\*\*10 and 3\*\*4, and run `npm test` please/.test(chat()), `his message as typed:\n${panels.chat.getText()}`);
+  assert.doesNotMatch(chat(), /x2 \+ y2|run npm test please/);
+});
+
 // A schedule's run that waits for a free slot is opened from Queued and typed into: what he
 // types always starts. It goes after the run's own message, which it never takes the place
 // of, and the run starts now, past the limit.
