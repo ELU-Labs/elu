@@ -17,7 +17,7 @@ const listed = (repo, key) => fs.readFileSync(listFile(taskDir(repo, '7'), key),
 test('a session record is saved compact and in ASCII, and reads back the same with any text in it', t => {
   const root = temp(t), repo = { root, state: path.join(root, 'state') };
   const text = `café — naïve → ✓ 日本語 Ελληνικά עברית 😀 ${String.fromCharCode(0x2028)} tab\t "quoted" back\\slash \ud800 end`;
-  const task = record(root, { goal: text, runs: [{ role: 'lead', note: text }], messages: Array.from({ length: 200 }, (_, at) => ({ at, text: `${at} plain words of a long session, the most of what a record holds` })) });
+  const task = record(root, { goal: text, result: { summary: 'Plain words of a long answer, the most of what a record holds. '.repeat(100) }, runs: [{ role: 'lead', note: text }], messages: Array.from({ length: 200 }, (_, at) => ({ at, text: `${at} plain words of a long session, the most of what a record holds` })) });
   saveTask(repo, task);
   const file = path.join(taskDir(repo, '7'), 'task.json'), bytes = fs.readFileSync(file);
   assert.ok(bytes.every(byte => byte < 0x80), 'every byte of the saved record is ASCII');
