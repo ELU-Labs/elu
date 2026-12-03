@@ -403,6 +403,11 @@ test('what an earlier ELU saves in the fields that grow with history is taken in
   expect(fresh(s.repo));
   const task = readTask(s.repo, '7'); task.messages.push(message(3)); saveTask(s.repo, task);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).pullReviews, {});
+  // Written once: the next save writes none of it again.
+  const map = listFile(s.dir(), 'pullReviews'), written = fs.statSync(map);
+  const next = readTask(s.repo, '7'); next.state = 'running'; saveTask(s.repo, next);
+  assert.deepEqual([fs.statSync(map).ino, fs.statSync(map).size], [written.ino, written.size]);
+  next.state = 'idle'; saveTask(s.repo, next);
   // It saves again what it holds.
   fs.writeFileSync(file, JSON.stringify(older)); forgetSession(s.dir());
   expect(fresh(s.repo)); expect(readTask(s.repo, '7'));
