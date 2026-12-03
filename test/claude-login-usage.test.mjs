@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { temp } from './helpers.mjs';
-import { keepClaudeUsage, observeClaudeLog, personalDirectory, readAccounts, refreshUsage, usageSnapshot, usageTab } from '../lib/usage.mjs';
+import { keepClaudeUsage, observeClaudeLog, personalDirectory, readAccounts, recordAccount, refreshUsage, usageSnapshot, usageTab } from '../lib/usage.mjs';
 import { noteReading, overAt, pick, readingOf, usable } from '../lib/claude-accounts.mjs';
 import { switchOn } from '../lib/claude-switch.mjs';
 import { finishLogin, newLogin } from '../lib/logins.mjs';
@@ -62,17 +62,46 @@ test('after claude /login to another account, the account before\'s windows are 
   assert.ok(overAt('default'));
 });
 
-test('a reading the relay took for the owner\'s own sign-in is that account\'s only, and one kept before readings named their account is no one\'s', t => {
+test('a reading the relay took for the owner\'s own sign-in is that account\'s only, and one kept before readings named their account is no one\'s once another account was seen', t => {
   const f = setup(t);
   f.signIn(f.config, 'a@example.invalid');
   noteReading('default', { fiveHour: { usedPercent: 40, resetsAt: f.soon }, weekly: { usedPercent: 99, resetsAt: f.later } });
   assert.equal(readingOf('default').weekly.usedPercent, 99); assert.ok(overAt('default'));
   f.signIn(f.config, 'b@example.invalid', 'Pro');
   assert.equal(readingOf('default').weekly, null, 'the relay\'s reading of a@ is not b@\'s'); assert.equal(overAt('default'), null);
-  // usage.json as 0.1.65 left it: the two windows, with no account named.
-  fs.writeFileSync(path.join(personalDirectory(), 'usage.json'), JSON.stringify({ version: 1, claude: { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 50, resetsAt: f.soon }, weekly: { usedPercent: 99, resetsAt: f.later } }, codex: null }));
+  // usage.json and accounts.json as 0.1.65 left them after a@'s reading: the two windows, with
+  // no account named, and a@ recorded with them.
+  const old = { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 50, resetsAt: f.soon }, weekly: { usedPercent: 99, resetsAt: f.later } };
+  fs.writeFileSync(path.join(personalDirectory(), 'usage.json'), JSON.stringify({ version: 1, claude: old, codex: null })); recordAccount('claude', 'a@example.invalid', 'Max 20x', old);
   assert.equal(usageSnapshot().claude, null); assert.equal(f.tab().usage, null);
   // The next reading names the account and counts again.
   keepClaudeUsage('default', { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 2, resetsAt: f.soon }, weekly: { usedPercent: 4, resetsAt: f.later } });
   assert.equal(usageSnapshot().claude.weekly.usedPercent, 4); assert.equal(f.tab().usage.weekly.usedPercent, 4);
+});
+
+// After an update from 0.1.65, whose usage.json names no account: a person with one Claude
+// account still sees its usage, and the reading counts for no one once another account has been
+// seen here, signed in with claude /login or added in ELU.
+test('a reading kept before readings named their account is the sign-in\'s while it is the only Claude account seen here', t => {
+  const f = setup(t), file = path.join(personalDirectory(), 'usage.json');
+  const old = { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 50, resetsAt: f.soon }, weekly: { usedPercent: 99, resetsAt: f.later } };
+  f.signIn(f.config, 'a@example.invalid');
+  // As 0.1.65 left them: the two windows with no account named, and a@ recorded with them.
+  fs.writeFileSync(file, JSON.stringify({ version: 1, claude: old, codex: null })); recordAccount('claude', 'a@example.invalid', 'Max 20x', old);
+  assert.equal(usageSnapshot().claude.weekly.usedPercent, 99); assert.equal(f.tab().usage.weekly.usedPercent, 99);
+  assert.equal(readingOf('default').weekly.usedPercent, 99); assert.ok(overAt('default'));
+  // An account added here is another seen: whose the reading was cannot be told.
+  const slot = newLogin('claude'); f.signIn(slot.dir, 'c@example.invalid', 'Pro'); finishLogin('claude', slot.id);
+  assert.equal(usageSnapshot().claude, null); assert.equal(f.tab().accounts.find(item => item.login === 'default').usage.weekly.usedPercent, 99, 'a@\'s own record still shows');
+});
+
+test('a reading kept before readings named their account is no one\'s after claude /login to another account, and with no record at all it is the one sign-in\'s', t => {
+  const f = setup(t), file = path.join(personalDirectory(), 'usage.json');
+  const old = { observedAt: new Date().toISOString(), fiveHour: { usedPercent: 50, resetsAt: f.soon }, weekly: { usedPercent: 99, resetsAt: f.later } };
+  // No account recorded yet: the one signed in now is the only one seen.
+  f.signIn(f.config, 'a@example.invalid'); fs.writeFileSync(file, JSON.stringify({ version: 1, claude: old, codex: null }));
+  assert.equal(usageSnapshot().claude.weekly.usedPercent, 99);
+  // a@ was recorded with it, and claude /login is now b@'s: a@'s 99% is not b@'s.
+  recordAccount('claude', 'a@example.invalid', 'Max 20x', old); f.signIn(f.config, 'b@example.invalid', 'Pro');
+  assert.equal(usageSnapshot().claude, null); assert.equal(f.tab().usage, null); assert.equal(readingOf('default').weekly, null); assert.equal(overAt('default'), null);
 });

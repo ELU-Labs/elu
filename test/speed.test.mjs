@@ -21,12 +21,6 @@ import { viewTask } from '../lib/projects.mjs';
 // - a tick of the conductor and a draw of the window cost no more at 5x than 1.5 times what they cost at 1x;
 // - the window, the conductor and the peer daemon, idle with nothing changing, each read under 100 KB/s.
 const WARM_READ_MS = 5, SAVE_BYTES = 64 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024;
-// The bars this release does not meet yet, and where the time goes. Each of these tests still
-// runs and prints its numbers, and its bar stays as it is: it reports as to do, not as a
-// failure, until the code named here is fixed. Then its line goes.
-const NOT_YET = {
-  warmRead: 'each readTask walks every item it keeps: it hands the caller a copy of every message and run (lib/session-store.mjs handOut, copy), and checks the log path of every run (lib/state.mjs logsHere); about 13 ms at 1x and 70 ms at 5x',
-};
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -90,7 +84,7 @@ function readAndSave(scale) {
   inProcess.set(scale, value); return value;
 }
 
-test('a warm read of a long session takes under 5 ms, at its size and five times it', { timeout: 600000, todo: NOT_YET.warmRead }, t => {
+test('a warm read of a long session takes under 5 ms, at its size and five times it', { timeout: 600000 }, t => {
   const failures = [];
   for (const scale of [1, 5]) {
     const w = world(scale), read = readAndSave(scale);
