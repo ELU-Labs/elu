@@ -12,6 +12,7 @@ import { remoteRow, rowBadge } from '../lib/board.mjs';
 import { taskPlace } from '../lib/terminal-plan.mjs';
 import { proposeTask, approveTask, planFile } from '../lib/plan.mjs';
 import { saveRequest, pendingRequests } from '../lib/workspace.mjs';
+import { KEEP_GOING_TEXT } from '../lib/elu-sent.mjs';
 import { ASIDE_ANSWERED, saveAside } from '../lib/message-aside.mjs';
 import { saveTask, readTask, taskDir, lock } from '../lib/state.mjs';
 import { processIdentity } from '../lib/process.mjs';
@@ -603,4 +604,22 @@ test('a click on the count of messages that wait shows the first of them at the 
   assert.ok(!onScreen(v).shown.some(row => row.includes('waits for your yes')), 'the message that waits is above, out of sight');
   sessionTabs.emit('click', { x: sessionTabs.aleft + sessionTabs.getText().indexOf('1 waiting'), y: sessionTabs.atop });
   await until(() => onScreen(v).shown[0]?.includes('ana on @my-box (waits for your yes)'), `the first row of the chat:\n${onScreen(v).rows.join('\n')}`);
+});
+
+// What ELU wrote in the owner's place is not his to send again (lib/elu-sent.mjs approvalText,
+// writtenByElu): ↑ in the message box of a session here brings back what he typed, never the
+// message an approval of a Task starts its work with, or a note ELU sent the session by itself.
+test("↑ in a session here brings back only what the owner typed: never an approval of a Task, a mode's approval or a note of ELU's", { timeout: 60000 }, async t => {
+  const p = start(t); localSession(p, { state: 'answered', replies: [[9, 'Here is the Task for it.'], [2, 'Done.']], asked: [[8, 'Approved the Task: Fix the report totals'], [6, 'Also trim spaces'], [5, 'Approve for me approved the Task: Fix the report totals'], [4, KEEP_GOING_TEXT]] });
+  const v = await view(p, { columns: 140, rows: 50, repo: p.repo, dashboard: true, peer: fakePeer() });
+  await onRow(v, /Fix the report/);
+  const { ask } = v.panels;
+  v.input.write('\r'); await until(() => v.current.screen.focused === ask && v.current.session === '4', 'the message box of the session');
+  const seen = [];
+  for (let press = 0; press < 6; press++) {
+    v.input.write('\x1b[A'); await pause(200);
+    if (v.current.screen.focused !== ask || ask.getValue() === seen.at(-1)) break;
+    seen.push(ask.getValue());
+  }
+  assert.deepEqual(seen, ['Also trim spaces', 'Fix the report']);
 });
