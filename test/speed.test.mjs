@@ -8,7 +8,8 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { BIG_ID, REAL, sampleRepository, syntheticProject } from './synthetic-session.mjs';
 import { readTask, saveTask } from '../lib/state.mjs';
-import { viewTask } from '../lib/projects.mjs';
+import { projectsMark, sessionMark, viewTask } from '../lib/projects.mjs';
+import { logSpend } from '../lib/agent-spend.mjs';
 
 // ELU on a session that runs for weeks. On 2026-12-03 one such session (4,474 messages, 4,314
 // runs, a 19.7 MB record) kept a 32-core computer busy: the window spent half a core and stalled
@@ -35,8 +36,10 @@ import { viewTask } from '../lib/projects.mjs';
 //   share of a core it used is said, not held, as the peer daemon's.
 const WARM_READ_MS = 5, SAVE_BYTES = 4 * 1024, GROWTH = 1.5, IDLE_READS = 100 * 1024, IDLE_WRITES = 4 * 1024;
 // The lstats a tick are counted with the timers' own (the schedules' look every 30 s reads each
-// session's folder): a look of every session's files each tick came to 12 a session.
-const IDLE_DRAWS_PER_TICK = 1 / 3, LSTATS_PER_SESSION = 7, IDLE_LOCKS_PER_MINUTE = 10;
+// session's folder) and the draws': a look of every session's files each tick came to 12 a
+// session, and a look at the open project twice, with every part of the open session's files'
+// paths checked again, to about 3 (2026-12-03). It is 1.6 to 2.4 now.
+const IDLE_DRAWS_PER_TICK = 1 / 3, LSTATS_PER_SESSION = 4, IDLE_LOCKS_PER_MINUTE = 10;
 const CHILD = fileURLToPath(new URL('./speed-child.mjs', import.meta.url));
 
 const made = new Map(), folders = [], running = new Set();
@@ -121,6 +124,60 @@ test('saving one new message to a long session writes under 4 KB, the same at it
   }
   const one = readAndSave(1).bytes, five = readAndSave(5).bytes;
   if (!(five <= GROWTH * one)) failures.push(`saving one new message wrote ${five} bytes at 5x against ${one} at 1x`);
+  assert.deepEqual(failures, []);
+});
+
+// An idle window looks each tick at what a draw would read (lib/terminal.mjs idleMark): every
+// session's folder (lib/projects.mjs projectsMark) and the files beside the open session's record
+// (sessionMark). The open project, which is also in the registry, was looked at twice, every
+// session's folder with it, and every part of the path of each of the open session's files was
+// checked for a link again (lib/util.mjs noSymlinks): on the owner's 167 sessions, 340 lstats a
+// look for the folders and about 50 for the open session's files. Each is looked at once now.
+const MARK_LSTATS_BEYOND = 8, SESSION_MARK_LSTATS = 12;
+test('an idle look stats each session\'s folder once and each file beside the open session\'s record once, at the session\'s size and five times it', t => {
+  const failures = [];
+  for (const scale of [1, 5]) {
+    const w = world(scale);
+    using(w, () => {
+      const task = viewTask(w.repo, BIG_ID), sessions = fs.readdirSync(path.join(w.repo.state, 'tasks')).filter(id => /^[1-9][0-9]*$/.test(id)).length;
+      // The first look names what it looks at; the window's every other tick is like the second.
+      projectsMark([w.repo]); sessionMark(w.repo, task);
+      const real = fs.lstatSync; let lstats = 0;
+      fs.lstatSync = function (...args) { lstats++; return real.apply(this, args); };
+      const counted = look => { lstats = 0; look(); return lstats; };
+      let projects, session;
+      try { projects = counted(() => projectsMark([w.repo])); session = counted(() => sessionMark(w.repo, task)); } finally { fs.lstatSync = real; }
+      t.diagnostic(`${scale}x: a look at the projects made ${projects} lstats for ${sessions} sessions, one at the open session ${session}`);
+      if (!(projects <= sessions + MARK_LSTATS_BEYOND)) failures.push(`${scale}x: a look at the projects made ${projects} lstats for ${sessions} sessions`);
+      if (!(session <= SESSION_MARK_LSTATS)) failures.push(`${scale}x: a look at the open session made ${session} lstats`);
+    });
+  }
+  assert.deepEqual(failures, []);
+});
+
+// Opening the Agents tab of a long session reads what each of its runs spent from the run's log
+// (lib/agent-spend.mjs logSpend). A Claude Code log was read at its start and its end, and every
+// line of both parsed to find its first row and its result: opening the Agents tab of the owner's
+// session of 4,616 messages made 1.4 GB of garbage (2026-12-03), which the window then collected
+// while it sat idle, over the owner's bar. Only the lines that may hold those rows are parsed now:
+// a few, however long the log.
+const SPEND_PARSES = 8;
+test('what a run spent is read from a long Claude Code log by parsing a few of its rows, at its size and five times it', t => {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'elu-speed-spend-'))); folders.push(folder);
+  const failures = [];
+  for (const scale of [1, 5]) {
+    const file = path.join(folder, `run-${scale}.jsonl`), lines = [JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-opus-4-1', session_id: `s-${scale}` })];
+    for (let n = 0; n < 2000 * scale; n++) lines.push(JSON.stringify({ type: 'assistant', message: { id: `m-${n}`, usage: { input_tokens: 10, output_tokens: 20 }, content: [{ type: 'text', text: `Step ${n}: the report module reads each row of the export once and keeps a running total per account. `.repeat(4) }] } }));
+    lines.push(JSON.stringify({ type: 'result', subtype: 'success', total_cost_usd: 0.42, usage: { input_tokens: 1200, output_tokens: 800 }, session_id: `s-${scale}` }));
+    fs.writeFileSync(file, `${lines.join('\n')}\n`);
+    const real = JSON.parse; let parses = 0, value;
+    JSON.parse = function (...args) { parses++; return real.apply(this, args); };
+    try { value = logSpend(file, 'claude'); } finally { JSON.parse = real; }
+    t.diagnostic(`${scale}x: a log of ${lines.length} rows (${(fs.statSync(file).size / 1e6).toFixed(1)} MB): ${parses} rows parsed`);
+    assert.equal(value?.result?.total, 0.42, `${scale}x: its result is read`);
+    assert.equal(value?.model, 'claude-opus-4-1', `${scale}x: its model is read`);
+    if (!(parses <= SPEND_PARSES)) failures.push(`${scale}x: ${parses} rows were parsed to read what a run of ${lines.length} rows spent`);
+  }
   assert.deepEqual(failures, []);
 });
 
