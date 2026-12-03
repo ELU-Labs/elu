@@ -18,7 +18,7 @@ import { saveTeamAccess } from '../lib/peer/access.mjs';
 import { leaveOp, merge, readLog } from '../lib/peer/roster.mjs';
 import { otherSessions } from '../lib/peer/session-tools.mjs';
 import { createInvite, redeemCode, takeMineOffer } from '../lib/peer/invite.mjs';
-import { pendingRequests, updateRequest } from '../lib/workspace.mjs';
+import { pendingRequests, removeRequest, updateRequest } from '../lib/workspace.mjs';
 import { requestApproval, pendingApprovals } from '../lib/approvals.mjs';
 import { Conductor, enqueue, saveConductorSettings } from '../lib/conductor.mjs';
 import { boardRows, remoteRow, rowActions, rowBadge, rowTitle } from '../lib/board.mjs';
@@ -2845,4 +2845,55 @@ test('a session followed from my other computer by two ids is looked at once a t
   before = events().length;
   withHome(devbox.home, () => { const task = readTask(repo, '1'); task.messages.push({ at: new Date().toISOString(), text: 'One more' }); saveTask(repo, task); hostTick(hostCtx); });
   assert.deepEqual(events().slice(before).map(item => item.id), [started.id], 'the first id is still followed');
+});
+
+// 2026-12-03: the peer daemon of a computer whose sessions another computer of the owner's
+// followed, 104 of them and nearly all at rest, read 18 MB and ran Git 50 times in 45 s with
+// nothing changed: each session was looked at again, its Task, artifacts, board and waiting
+// messages read again, and its diff, whose mark was never written, read again too.
+test('a session at rest followed from my other computer is looked at again only once a file a look reads changes: nothing is read, no Git runs and its row is not written in between', async t => {
+  const { team, laptop, devbox } = machines(t);
+  const project = withHome(devbox.home, () => { const project = registeredProject(t); saveTeamAccess(team.teamId, { root: project.root }); shareProjects(devbox.identity.key, laptop.identity.key); return project; });
+  withHome(laptop.home, () => { shareProjects(laptop.identity.key, devbox.identity.key); });
+  const toHost = connection(laptop.identity.key), hostCtx = context(devbox.identity, { [laptop.identity.key]: toHost });
+  const host = hostMethods(hostCtx);
+  const toViewer = connection(devbox.identity.key), viewCtx = context(laptop.identity, { [devbox.identity.key]: toViewer });
+  toViewer.request = (method, params) => withHome(devbox.home, () => host[method](params, toHost));
+  const started = await withHome(laptop.home, () => remoteCommand(viewCtx, { type: 'remoteStart', to: devbox.identity.key, text: 'Make coupons upper case', permissions: 'ask' }));
+  const events = () => toHost.sent.filter(([method]) => method === 'elu.remote.events').flatMap(([, params]) => params.items).flatMap(item => item.events);
+  // Its turn ended: it rests, its change uncommitted in its folder, and nothing waits to run.
+  const { repo, rowFile, requests } = withHome(devbox.home, () => {
+    const { repo } = liveTask(project.root, { id: '1', goal: 'Make coupons upper case', state: 'unverified' });
+    const [request] = pendingRequests(project.root); updateRequest(project.root, request.id, { state: 'running', taskId: '1' });
+    hostTick(hostCtx); removeRequest(project.root, request.id);
+    hostTick(hostCtx); hostTick(hostCtx);
+    return { repo, rowFile: peerFile('remote', 'host', `${started.id}.json`), requests: path.join(personalDirectory(), 'requests') };
+  });
+  assert.ok(events().some(event => event.type === 'diff'), 'its diff was sent');
+  // What idle ticks read of it and run.
+  const reads = [], gits = [], realRead = fs.readFileSync, realSpawn = childProcess.spawnSync;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) { if (String(file).startsWith(repo.state) || String(file).startsWith(requests)) reads.push(String(file)); return realRead.call(this, file, ...rest); });
+  childProcess.spawnSync = (bin, args, ...rest) => { if (path.basename(String(bin)) === 'git') gits.push(args); return realSpawn(bin, args, ...rest); };
+  syncBuiltinESMExports();
+  t.after(() => { childProcess.spawnSync = realSpawn; syncBuiltinESMExports(); });
+  const idle = () => {
+    const row = fs.statSync(rowFile).ino, sent = events().length; reads.length = 0; gits.length = 0;
+    withHome(devbox.home, () => { for (let tick = 0; tick < 3; tick++) hostTick(hostCtx); });
+    assert.deepEqual(reads, [], 'none of its files is read');
+    assert.deepEqual(gits, [], 'Git is not run');
+    assert.equal(fs.statSync(rowFile).ino, row, 'its row is not written');
+    assert.equal(events().length, sent, 'nothing is sent');
+  };
+  const next = (change, type, what) => { const sent = events().length; withHome(devbox.home, () => { change(); hostTick(hostCtx); }); assert.ok(events().slice(sent).some(type), what); };
+  idle();
+  // A Task proposed and approved there (its Task file) shows at the next tick.
+  next(() => { proposeTask(repo, '1', { title: 'Uppercase coupons', description: 'Make normalize return upper case.', goal: 'Codes compare equal whatever their case.', objectives: ['normalize returns upper case'], priority: 'medium', severity: 'low' }); approveTask(repo, '1'); }, event => event.type === 'plan' && event.plan?.state === 'approved', 'the approved Task is sent');
+  withHome(devbox.home, () => hostTick(hostCtx));
+  idle();
+  // Archived there (its project's board alone): how it ended shows in its Task block.
+  next(() => closeSession(repo, '1'), event => event.type === 'state' && typeof event.ended === 'string' && event.ended, 'how it ended is sent');
+  withHome(devbox.home, () => hostTick(hostCtx));
+  idle();
+  // A message of mine that waits to run in it (its project's waiting messages alone).
+  next(() => enqueue(project.root, 'And the docs', { continuationTaskId: '1', priority: 0 }), event => event.type === 'waiting' && event.list.some(item => item.text === 'And the docs'), 'the message that waits is sent');
 });

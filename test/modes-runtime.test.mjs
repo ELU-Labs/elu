@@ -707,7 +707,7 @@ test('a mode set while a turn waits on an approval is never refused, reads back 
   const [task] = await Promise.all([finished, answering(f, 'allow')]);
   assert.ok(['ready', 'unverified'].includes(task.state), task.error?.message);
   const saved = JSON.parse(fs.readFileSync(path.join(taskDir(f.controller.repo, run.id), 'task.json'), 'utf8'));
-  assert.equal(saved.permissions, 'full'); assert.deepEqual(saved.permissionChanges.map(row => [row.from, row.to]), [['ask', 'auto'], ['auto', 'ask'], ['ask', 'full']]);
+  assert.equal(saved.permissions, 'full'); assert.deepEqual(readTask(f.controller.repo, run.id).permissionChanges.map(row => [row.from, row.to]), [['ask', 'auto'], ['auto', 'ask'], ['ask', 'full']]);
   assert.deepEqual(saved.folders, [fs.realpathSync(f.work)]);
   assert.equal(fs.existsSync(path.join(taskDir(f.controller.repo, run.id), 'settings.json')), false, 'nothing is left beside the record');
   // The turn that was waiting started with Ask for approval; the next one runs with what he chose.

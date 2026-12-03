@@ -1,17 +1,21 @@
 // One of ELU's three long-lived processes, run on a project test/synthetic-session.mjs made,
-// for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab), the conductor with that
+// for test/speed.test.mjs: the window open on the long session (its chat, then its Agents tab,
+// or in page mode PgUp pressed many times at once in its chat; in idle-window mode Sessions too,
+// in a project where nothing works), the conductor with that
 // session's turn running, or the peer daemon with that session followed from another of the
 // owner's computers and a teammate's computer that reads its cards and Tasks connected. It
 // settles for warmMs, then sits idle for idleMs with nothing changing
 // on disk, and prints one line: SPEED {"reads": bytes read per second while idle, "ticks": how
 // long each of its ticks took, in ms, ...}.
 //
-//   node test/speed-child.mjs window|idle-window|conductor|peer <project root> <session id> <warmMs> <idleMs>
+//   node test/speed-child.mjs window|idle-window|page|conductor|peer <project root> <session id> <warmMs> <idleMs>
 //
 // The environment names the state (XDG_CONFIG_HOME, XDG_DATA_HOME, HOME).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { performance } from 'node:perf_hooks';
 
@@ -22,11 +26,28 @@ for (const name of ['readSync', 'readFileSync']) {
   const real = fs[name];
   fs[name] = function (...args) { const value = real.apply(this, args); counted.bytes += typeof value === 'number' ? value : value?.length ?? 0; return value; };
 }
+// Bytes it has written, the same way: what the system counts, else what Node's file writes were given.
+const size = data => typeof data === 'string' ? Buffer.byteLength(data) : data?.byteLength ?? 0;
+for (const [name, at] of [['writeSync', 1], ['writeFileSync', 1], ['appendFileSync', 1]]) {
+  const real = fs[name];
+  fs[name] = function (...args) { counted.written = (counted.written ?? 0) + size(args[at]); return real.apply(this, args); };
+}
 // The files and folders looked at (lstat), and the locks taken (lib/state.mjs lock links each one in).
 { const real = fs.lstatSync; fs.lstatSync = function (...args) { counted.lstats++; return real.apply(this, args); }; }
 { const real = fs.linkSync; fs.linkSync = function (...args) { if (String(args[1]).endsWith('.lock')) counted.locks++; return real.apply(this, args); }; }
 const proc = fs.existsSync('/proc/self/io');
-const readBytes = () => proc ? Number(/rchar: (\d+)/.exec(fs.readFileSync('/proc/self/io', 'utf8'))[1]) : counted.bytes;
+const ioCount = name => Number(new RegExp(`${name}: (\\d+)`).exec(fs.readFileSync('/proc/self/io', 'utf8'))[1]);
+const readBytes = () => proc ? ioCount('rchar') : counted.bytes;
+const writtenBytes = () => proc ? ioCount('wchar') : counted.written ?? 0;
+// The time this process spent on a core, in ms: its own and the system's on its behalf.
+const cpuMs = () => { const used = process.cpuUsage(); return (used.user + used.system) / 1000; };
+// The times it ran Git, counted before any of ELU is loaded.
+const counts = { git: 0 };
+for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
+  const real = childProcess[name];
+  childProcess[name] = function (file, ...rest) { if (path.basename(String(file)) === 'git') counts.git++; return real.call(this, file, ...rest); };
+}
+syncBuiltinESMExports();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const median = values => values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] : null;
 async function until(check, what, timeout = 120000) {
@@ -44,19 +65,20 @@ function timeTicks(delays, drawn = () => 0) {
   };
   return ticks;
 }
-// The reads of the idle time, by second, and the ticks in it; the CPU the process used, in
-// percent of a core (every thread of it: the garbage collector's helpers too); the lstats each
-// tick made, and the locks taken.
+// The reads of the idle time, by second, and the ticks in it.
+// writes: bytes written a second; cpu: the share of one core it used, in percent (every thread
+// of it: the garbage collector's helpers too); git: the times it ran Git; draws: the ticks that
+// drew; lstatsPerTick: the lstats each tick made; locks: the locks taken.
 async function idle(idleMs, ticks) {
-  const from = readBytes(), first = ticks.length, drew = ticks.drew?.length ?? 0, started = performance.now(), cpu = process.cpuUsage(), lstats = counted.lstats, locks = counted.locks;
+  const from = readBytes(), wrote = writtenBytes(), busy = cpuMs(), git = counts.git, first = ticks.length, drew = ticks.drew?.length ?? 0, lstats = counted.lstats, locks = counted.locks, started = performance.now();
   await sleep(idleMs);
-  const seconds = (performance.now() - started) / 1000, used = process.cpuUsage(cpu), idleTicks = ticks.slice(first);
-  return { reads: Math.round((readBytes() - from) / seconds), counter: proc ? 'rchar' : 'fs', idleTicks, draws: ticks.drew?.slice(drew).length ?? null, cpu: (used.user + used.system) / 1e4 / seconds, lstatsPerTick: idleTicks.length ? (counted.lstats - lstats) / idleTicks.length : null, locks: counted.locks - locks, seconds };
+  const seconds = (performance.now() - started) / 1000, idleTicks = ticks.slice(first);
+  return { reads: Math.round((readBytes() - from) / seconds), writes: Math.round((writtenBytes() - wrote) / seconds), cpu: (cpuMs() - busy) / 10 / seconds, git: counts.git - git, counter: proc ? 'rchar' : 'fs', idleTicks, draws: ticks.drew ? ticks.drew.length - drew : null, lstatsPerTick: idleTicks.length ? (counted.lstats - lstats) / idleTicks.length : null, locks: counted.locks - locks, seconds };
 }
 // An idle window draws again only once something it reads changed (lib/terminal.mjs
 // stillIdle). What a draw costs is timed while one folder it looks at (the approvals') is
 // touched four times a second: each tick then draws, and reads what it would read after any change.
-async function draws(ms, ticks) {
+async function drawing(ms, ticks) {
   const { personalDirectory } = await import('../lib/util.mjs'), folder = path.join(personalDirectory(), 'approvals');
   fs.mkdirSync(folder, { recursive: true });
   const first = ticks.drew.length, touch = setInterval(() => { const now = new Date(); fs.utimesSync(folder, now, now); }, 250);
@@ -66,20 +88,21 @@ async function draws(ms, ticks) {
 const say = value => { process.stdout.write(`SPEED ${JSON.stringify(value)}\n`); };
 
 const [mode, root, id, warmText, idleText] = process.argv.slice(2), warmMs = Number(warmText), idleMs = Number(idleText);
+// The PgUp presses of each burst in page mode: enough to page past the entries drawn twice over.
+const PRESSES = 100;
 const { repository } = await import('../lib/git.mjs');
 const repo = repository(root);
 
-if (mode === 'window' || mode === 'idle-window') {
-  let renders = 0;
-  const ticks = timeTicks([350, 1050], () => renders), launched = performance.now();
+if (mode === 'window' || mode === 'idle-window' || mode === 'page') {
+  let rendered = null, draws = 0;
+  const ticks = timeTicks([350, 1050], () => draws), launched = performance.now();
   const { launchTerminal } = await import('../lib/terminal.mjs');
   const input = new PassThrough(), output = new PassThrough();
   input.isTTY = output.isTTY = true; input.setRawMode = () => {}; output.columns = 170; output.rows = 50; output.resume();
-  let rendered = null;
   const home = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'speed-home-'));
   for (const name of ['claude', 'codex']) fs.mkdirSync(path.join(home, name));
   const usage = { home, env: { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex') }, vendors: () => [{ vendor: 'claude', available: true, signedIn: true }] };
-  const finished = launchTerminal({ repo, input, output, usage, refreshMs: 350, startConductor: () => false, pictures: false, updateCheck: () => null, loginItem: { install: () => null, uninstall: () => null }, onRender: value => { rendered = value; renders++; } });
+  const finished = launchTerminal({ repo, input, output, usage, refreshMs: mode === 'page' ? 3600000 : 350, startConductor: () => false, pictures: false, updateCheck: () => null, loginItem: { install: () => null, uninstall: () => null }, onRender: value => { rendered = value; draws++; } });
   finished.catch(error => { console.error(error); process.exit(1); });
   await until(() => rendered, 'the first draw');
   // The long session, opened from Sessions.
@@ -95,13 +118,31 @@ if (mode === 'window' || mode === 'idle-window') {
   await until(() => rendered.screen.focused === board, 'its row');
   input.write('\r');
   await until(() => rendered.session === id, 'its chat');
-  await sleep(warmMs);
+  // The first count of its changes (read on a thread of its own as the chat opens) is in by then.
+  await sleep(quiet ? Math.max(warmMs, 15000) : warmMs);
+  // PgUp presses that arrive together, three times over, with no tick drawing between (refreshMs
+  // of an hour): for each, the draws they took, how long the window was busy until it was quiet
+  // again, and how many entries the chat drew before its line that counts the earlier ones.
+  if (mode === 'page') {
+    const earlier = () => Number(/(\d+) earlier messages?\. Page up/.exec(rendered.panels.chat.getText())?.[1] ?? 0);
+    const bursts = [];
+    for (let n = 0; n < 3; n++) {
+      const before = { draws, earlier: earlier() }, started = performance.now();
+      input.write('\x1b[5~'.repeat(PRESSES));
+      let last = performance.now(), busy = last - started, lastBusy = last;
+      while (performance.now() - lastBusy < 600) { await sleep(1); const now = performance.now(), gap = now - last; last = now; if (gap > 5) { busy += gap; lastBusy = now; } }
+      bursts.push({ draws: draws - before.draws, busy, loaded: before.earlier - earlier() });
+      await sleep(200);
+    }
+    say({ mode, bursts, busy: median(bursts.map(row => row.busy)), draws: Math.max(...bursts.map(row => row.draws)), loaded: bursts.reduce((sum, row) => sum + row.loaded, 0) });
+    process.exit(0);
+  }
   // Its chat, then its Agents tab (Ctrl+A), each idle for a third of the idle time, then drawn
   // for a quarter of it.
-  const chat = await idle(idleMs / 3, ticks), chatDraws = quiet ? [] : await draws(idleMs / 4, ticks), shown = rendered.panels.chat.getText().length;
+  const chat = await idle(idleMs / 3, ticks), chatDraws = quiet ? [] : await drawing(idleMs / 4, ticks), shown = rendered.panels.chat.getText().length;
   input.write('\x01'); await until(() => rendered.sessionView === 'agents', 'its Agents tab');
   await sleep(Math.min(warmMs, 2000));
-  const agents = await idle(idleMs / 3, ticks), agentsDraws = quiet ? [] : await draws(idleMs / 4, ticks);
+  const agents = await idle(idleMs / 3, ticks), agentsDraws = quiet ? [] : await drawing(idleMs / 4, ticks);
   say({ mode, ...chat, drawTicks: chatDraws, tick: median(chatDraws), shown, agents: { ...agents, drawTicks: agentsDraws, tick: median(agentsDraws), rows: rendered.panels.agents.getText().split('\n').length }, ...(sessions ? { sessions: { ...sessions, tick: median(sessions.idleTicks) } } : {}) });
   process.exit(0);
 }
@@ -161,7 +202,9 @@ if (mode === 'peer') {
   daemon.tick = () => { const started = performance.now(); try { return tick(); } finally { ticks.push(performance.now() - started); } };
   daemon.timer = setInterval(() => daemon.tick(), daemon.tickMs); daemon.tick();
   await sleep(warmMs);
-  const result = await idle(idleMs, ticks);
+  // The rows of the session it follows, as files: each write of one is a new file (atomic).
+  const rows = () => fs.readdirSync(peerFile('remote', 'host')).filter(name => name.endsWith('.json')).map(name => `${name}:${fs.statSync(peerFile('remote', 'host', name)).ino}`);
+  const kept = rows(), result = await idle(idleMs, ticks), rowsWritten = rows().filter(row => !kept.includes(row)).length;
   // Then ticks that each do every look a tick does now and then (the cards and Tasks every 5 s,
   // the status every 10 s, the repositories every 30 s): the most a tick costs.
   clearInterval(daemon.timer);
@@ -171,7 +214,7 @@ if (mode === 'peer') {
     const started = performance.now(); tick(); full.push(performance.now() - started);
     await sleep(50);
   }
-  say({ mode, ...result, tick: median(result.idleTicks), fullTick: median(full.slice(1)), fullTicks: full });
+  say({ mode, ...result, rowsWritten, tick: median(result.idleTicks), fullTick: median(full.slice(1)), fullTicks: full });
   daemon.closed = true; try { daemon.release(); } catch { /* Gone with the folder. */ }
   process.exit(0);
 }
