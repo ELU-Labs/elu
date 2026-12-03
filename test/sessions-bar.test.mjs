@@ -119,6 +119,18 @@ test("a schedule's run that waits to start reads as the name it takes, else as t
   assert.match(line(of('request-n'), 30), /^· Nightly review +2m$/);
 });
 
+// A turn that worked for 55 days read "1321h…" in the list, cut at its six columns, and one of
+// five hours "5h12", which says no unit after the minutes. Each reads whole now, at 80 columns
+// (a list of about 24) as at 170.
+test('how long a turn has worked reads whole in the list, however long it is', () => {
+  const ran = minutes => boardRows([{ ...shop, activity: [], tasks: [{ ...base, id: '7', state: 'running', activeRole: 'lead', activeSince: at(minutes), goal: 'Make the report module fast' }], queue: [] }], now)[0];
+  const cases = { 4: '4m00', 312: '5h12m', 1439: '23h59m', 1440: '1d00h', 3009: '2d02h', 14399: '9d23h', 14400: '10d', 79260: '55d' };
+  for (const [minutes, shown] of Object.entries(cases)) {
+    assert.equal(ran(Number(minutes)).time, shown, `${minutes} minutes`);
+    for (const width of [24, 30, 60]) assert.match(line(ran(Number(minutes)), width), new RegExp(` ${shown}$`), `${minutes} minutes at ${width} columns`);
+  }
+});
+
 test('the age sits at the right edge, in its short form', () => {
   const ends = (kind, id) => line(find(one, kind, id), 30).split(' ').at(-1);
   assert.deepEqual([ends('task', '2'), ends('task', '3'), ends('task', '4'), ends('request', 'request-a'), ends('approval'), ends('peer')], ['4m00', '30m', '3h', '2m', '2m', '5m']);
