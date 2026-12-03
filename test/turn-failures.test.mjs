@@ -11,6 +11,7 @@ import { ProjectController, registerProject } from '../lib/projects.mjs';
 import { projectFolder, pendingRequests, updateRequest } from '../lib/workspace.mjs';
 import { readTask, saveTask, taskDir } from '../lib/state.mjs';
 import { createConversation, runConversation, runPlan } from '../lib/runner.mjs';
+import { Conductor, enqueue, ownerStop, strandedConductor } from '../lib/conductor.mjs';
 import { destination, NO_ORIGIN } from '../lib/publish.mjs';
 import { stopLine } from '../lib/stop-line.mjs';
 
@@ -78,4 +79,60 @@ test('a vendor a signal ended is said to have been ended by it, not by a line it
   assert.equal(saved.runs.at(-1).signal, 'SIGKILL'); assert.equal(saved.runs.at(-1).code, null);
   assert.equal(saved.error.cause, 'signal'); assert.doesNotMatch(saved.error.message, /harmless/);
   assert.equal(stopLine(saved).text, 'The model could not finish: its program was ended by SIGKILL, perhaps for lack of memory. Type continue to try again.');
+});
+
+// A Claude Code log of a turn that took two steps and finished its reply.
+const finishedLog = session => [
+  { type: 'system', subtype: 'init', session_id: session, model: 'claude-opus-4-1' },
+  { type: 'assistant', session_id: session, message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'src/coupon.mjs' } }] } },
+  { type: 'user', session_id: session, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'export const normalize = (value) => value;' }] } },
+  { type: 'assistant', session_id: session, message: { content: [{ type: 'text', text: 'Normalize returns its value as it is.' }] } },
+  { type: 'result', is_error: false, session_id: session, total_cost_usd: 0.01, structured_output: { outcome: 'done', summary: 'Updated coupon normalization.' } },
+].map(row => JSON.stringify(row)).join('\n') + '\n';
+
+test("a turn whose conductor died keeps its steps and the reply it finished, and the session's next turn is given them", async t => {
+  const p = fixture(t, 'answer');
+  const controller = new ProjectController(projectFolder(p.root));
+  const task = createConversation(controller.repo, controller.draftConfig, 'Walk me through the tests slowly');
+  const dead = Number(spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
+  const log = path.join(taskDir(controller.repo, task.id), 'lead-11111111-2222-4333-8444-555555555555.log'); fs.writeFileSync(log, finishedLog('11111111-2222-4333-8444-555555555555'));
+  const since = new Date(Date.now() - 60000).toISOString();
+  saveTask(controller.repo, { ...readTask(controller.repo, task.id), state: 'running', activeRole: 'lead', activeLog: log, activeSince: since, activeVendor: 'claude', owner: { pid: dead, identity: 'not this process' } });
+  new Conductor().recover();
+  const saved = readTask(controller.repo, task.id);
+  assert.equal(saved.state, 'stopped'); assert.equal(saved.activeLog, null); assert.match(saved.error.message, /Retry to continue/);
+  assert.equal(saved.stops.length, 1);
+  const [stop] = saved.stops;
+  assert.deepEqual([stop.role, stop.vendor, stop.logFile, stop.startedAt, stop.started], ['lead', 'claude', log, since, undefined]);
+  assert.deepEqual(saved.interrupted, { lead: { vendor: 'claude', log } });
+  // continue: the next turn is told what the cut-off turn said and did, its finished reply among it.
+  await runConversation(controller.repo, saved, 'continue', { owner: true });
+  const inputs = fs.readFileSync(path.join(p.parent, 'inputs.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.vendor === 'claude' && row.args.includes('-p'));
+  assert.match(JSON.stringify(inputs.at(-1)), /stopped before it replied/);
+  assert.match(JSON.stringify(inputs.at(-1)), /Normalize returns its value as it is/);
+  assert.equal(readTask(controller.repo, task.id).interrupted, undefined);
+});
+
+test('a turn left with no log of its own is stopped as before, with nothing kept', t => {
+  const p = fixture(t);
+  const controller = new ProjectController(projectFolder(p.root));
+  const task = createConversation(controller.repo, controller.draftConfig, 'Say hello');
+  const dead = Number(spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout.trim());
+  saveTask(controller.repo, { ...readTask(controller.repo, task.id), state: 'running', activeRole: 'lead', activeLog: path.join(p.parent, 'elsewhere.log'), owner: { pid: dead, identity: 'not this process' } });
+  new Conductor().recover();
+  const saved = readTask(controller.repo, task.id);
+  assert.equal(saved.state, 'stopped'); assert.equal(saved.stops, undefined); assert.equal(saved.interrupted, undefined);
+});
+
+test('an open window starts a conductor for a turn left running by one that died, and not after the owner stopped it', t => {
+  const p = fixture(t);
+  let started = 0; const start = () => { started++; return true; };
+  assert.equal(strandedConductor({ start }), false, 'nothing left running');
+  const row = enqueue(p.root, 'Walk me through the tests slowly');
+  assert.equal(strandedConductor({ start }), false, 'a queued message is the conductor’s to start');
+  updateRequest(p.root, row.id, { state: 'running', taskId: '1' });
+  assert.equal(pendingRequests(p.root).find(item => item.id === row.id).state, 'running');
+  assert.equal(strandedConductor({ start }), true); assert.equal(started, 1);
+  ownerStop();
+  assert.equal(strandedConductor({ start }), false); assert.equal(started, 1);
 });
