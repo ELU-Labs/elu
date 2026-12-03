@@ -89,7 +89,8 @@ test('a read reads only what was added since this process read it', t => {
   t.mock.method(fs, 'readSync', function (fd, buffer, offset, length, position) { reads.push({ length, position }); return real.call(this, fd, buffer, offset, length, position); });
   const read = readTask(s.repo, '7');
   assert.equal(read.messages.length, 501); assert.equal(read.messages.at(-1).text, 'from another process');
-  assert.ok(reads.length > 0 && reads.every(row => row.position >= size), `read from ${size} on: ${JSON.stringify(reads)}`);
+  // From the 64 bytes before it on: those tell that the file is the one read before.
+  assert.ok(reads.length > 0 && reads.every(row => row.position >= size - 64), `read from ${size - 64} on: ${JSON.stringify(reads)}`);
   // Nothing changed: nothing is read.
   reads.length = 0; readTask(s.repo, '7'); assert.equal(reads.length, 0);
 });
@@ -250,4 +251,65 @@ test('a list of a read record is copied when first read: a save of its fields wr
   assert.deepEqual([read.state, read.messages.length, read.messages.at(-1).text], ['answered', 4, message(9).text]);
   // A record frozen before its lists were read still reads them.
   assert.equal(Object.freeze(readTask(s.repo, '7')).messages.length, 4);
+});
+
+// A save that puts an item anywhere but at the end writes its list again whole: what another
+// process changed in an item this one left alone, or took out, stays so.
+test('a list put in another order keeps what another process changed or took out meanwhile', t => {
+  const s = setup(t, { messages: [message(1), message(2), message(3), message(4)] });
+  saveTask(s.repo, s.task);
+  const mine = readTask(s.repo, '7'); mine.messages;
+  elsewhere(s.repo, 'task => { task.messages[1].text = "changed there"; task.messages.splice(2, 1); }');
+  mine.messages.unshift({ at: '0', text: 'put first' }); saveTask(s.repo, mine);
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), ['put first', message(1).text, 'changed there', message(4).text]);
+});
+
+// A whole record numbers its items by place: once another process took one out and saved it
+// whole, a change and a taking out by a record read before go to the items they were made to.
+test('a whole record saved by another process with an item taken out keeps each change on its own item', t => {
+  const s = setup(t, { messages: [message(1), message(2), message(3), message(4)] });
+  const file = path.join(s.dir(), 'task.json');
+  fs.mkdirSync(s.dir(), { recursive: true }); fs.writeFileSync(file, JSON.stringify(s.task));
+  const mine = readTask(s.repo, '7'); mine.messages;
+  const older = JSON.parse(fs.readFileSync(file, 'utf8')); older.messages.splice(1, 1); fs.writeFileSync(file, JSON.stringify(older));
+  mine.messages[2].text = 'changed here'; mine.messages.splice(3, 1); saveTask(s.repo, mine);
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text, 'changed here']);
+});
+
+// An earlier ELU's stop in a list this record never had, whose file another process made
+// meanwhile, is taken into it by this record's save, not dropped.
+test('what an earlier ELU adds to a list a record does not have is kept by that record\'s save', t => {
+  const s = setup(t, { messages: [message(1)] });
+  saveTask(s.repo, s.task);
+  const mine = readTask(s.repo, '7');
+  elsewhere(s.repo, 'task => { task.stops = [{ at: "1", text: "first stop" }]; }');
+  const file = path.join(s.dir(), 'task.json'), older = JSON.parse(fs.readFileSync(file, 'utf8'));
+  older.stops = [{ at: '2', text: 'an earlier ELU\'s stop' }]; fs.writeFileSync(file, JSON.stringify(older));
+  mine.state = 'idle'; saveTask(s.repo, mine);
+  assert.deepEqual(fresh(s.repo).stops.map(row => row.text), ['first stop', 'an earlier ELU\'s stop']);
+});
+
+// JSON writes NaN as null: the check that a whole record reads back the same in lines reads it so.
+test('a whole record holding a number JSON writes as null is written in lines', t => {
+  const s = setup(t, { messages: [message(1)] });
+  fs.mkdirSync(s.dir(), { recursive: true }); fs.writeFileSync(path.join(s.dir(), 'task.json'), JSON.stringify(s.task));
+  const task = readTask(s.repo, '7'); task.spentUsd = NaN;
+  saveTask(s.repo, task);
+  const record = JSON.parse(fs.readFileSync(path.join(s.dir(), 'task.json'), 'utf8'));
+  assert.ok(Array.isArray(record.listFiles)); assert.equal(record.spentUsd, null);
+  assert.deepEqual(fresh(s.repo).messages.map(row => row.text), [message(1).text]);
+});
+
+// A list file written again whole can be given the number its old file had: one that does not
+// end where this process read it to is read again from its start, not on from there.
+test('a list file written again under the same file number is read again whole', t => {
+  const s = setup(t, { messages: [message(1), message(2)] });
+  saveTask(s.repo, s.task);
+  assert.equal(readTask(s.repo, '7').messages.length, 2);
+  const list = listFile(s.dir(), 'messages'), ino = fs.statSync(list).ino, size = fs.statSync(list).size;
+  fs.writeFileSync(list, [{ n: 1, v: { at: '1', text: 'written again, and longer than it was'.repeat(8) } }, { n: 3, v: { at: '3', text: 'three' } }, { n: 4, v: { at: '4', text: 'four' } }].map(row => `${JSON.stringify(row)}\n`).join(''));
+  assert.equal(fs.statSync(list).ino, ino); assert.ok(fs.statSync(list).size > size);
+  const file = path.join(s.dir(), 'task.json'), record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  record.state = 'idle'; fs.writeFileSync(`${file}.next`, JSON.stringify(record)); fs.renameSync(`${file}.next`, file);
+  assert.deepEqual(readTask(s.repo, '7').messages.map(row => row.text), ['written again, and longer than it was'.repeat(8), 'three', 'four']);
 });
