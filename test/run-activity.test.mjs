@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runSteps, endedSteps, runsOfEntries, runSeconds } from '../lib/run-activity.mjs';
-import { stepLines, stepsLine, STEPS_LINE, workedFor, workingSteps } from '../lib/terminal-visuals.mjs';
+import { stepLines, stepsLine, STEPS_LINE, turnStepLines, workedFor, workingSteps } from '../lib/terminal-visuals.mjs';
 import { temp } from './helpers.mjs';
 
 // The owner asked why he sees nothing of what the model thinks and does while it works.
@@ -364,4 +364,37 @@ test('a turn that ended with no reply stays where it happened: before the messag
   // Ended in the very millisecond of the first message: not older than it.
   assert.deepEqual(runsOfEntries([first], [run('lead', 2, 3, { stopped: true })]).after.length, 1);
   assert.deepEqual(runsOfEntries([first], [run('lead', 1, 2, { stopped: true })]).after, []);
+});
+
+// With every turn's steps open (ctrl+o) the chat draws them all on every redraw, about three
+// times a second while a turn works: 60 turns of 88 steps took about 60 ms a draw, every row
+// wrapped and inked again with nothing changed. The rows are counted here by the text
+// replacements their inking makes (each row is cleaned of secrets and control characters).
+function replacements(work) {
+  const real = RegExp.prototype[Symbol.replace]; let count = 0;
+  RegExp.prototype[Symbol.replace] = function (...args) { count++; return real.apply(this, args); };
+  try { return { value: work(), count }; } finally { RegExp.prototype[Symbol.replace] = real; }
+}
+test('opened steps are wrapped once: a turn that ended for each width, a working turn only for what changed since its last draw', () => {
+  const step = at => Object.freeze(at % 2 ? { kind: 'tool', status: 'ok', text: `Read: src/module-${at}.mjs`, seconds: 3 } : { kind: 'thinking', text: `Thought ${at}: the codes should compare in upper case, so normalize must change before the tests run again.` });
+  const steps = Array.from({ length: 200 }, (_, at) => step(at)), lists = [Object.freeze(steps.slice(0, 120)), Object.freeze(steps.slice(120))];
+  const first = turnStepLines(lists, { width: 60, colour: true });
+  assert.match(first, /Thought 0: the codes/); assert.match(first, /Read: src\/module-199\.mjs/);
+  const again = replacements(() => turnStepLines(lists, { width: 60, colour: true }));
+  assert.equal(again.value, first);
+  assert.ok(again.count < 10, `a turn that ended and did not change is not inked again (${again.count} replacements for 200 steps)`);
+  // Another width wraps it again, and so does the same turn with another run's steps.
+  assert.notEqual(turnStepLines(lists, { width: 40, colour: true }), first);
+  const more = [...lists, Object.freeze([step(201)])];
+  assert.match(turnStepLines(more, { width: 60, colour: true }), /Read: src\/module-201\.mjs/);
+  assert.equal(turnStepLines(lists, { width: 60, colour: false }), stepLines(steps, { width: 60, colour: false }));
+  // A working turn's log read again gives new objects for the same steps: only the new step and
+  // the call still running are drawn again, and the rows are what they would be drawn afresh.
+  const now = Date.now(), running = { kind: 'tool', status: 'running', text: 'Run: npm test', since: now - 130000 }, shown = () => true;
+  const before = workingSteps([...steps.map(row => ({ ...row })), running], { width: 60, colour: true, now, shown });
+  const grown = [...steps.map(row => ({ ...row })), { ...running }, { kind: 'text', text: 'The tests pass now.' }];
+  const next = replacements(() => workingSteps(grown, { width: 60, colour: true, now, shown }));
+  assert.ok(next.count < 200, `only what changed is inked again (${next.count} replacements for 202 steps)`);
+  assert.equal(before.split('\n').slice(1, -1).join('\n'), first, 'the rows kept are the rows drawn afresh');
+  assert.ok(next.value.startsWith(`${before}\n`)); assert.match(next.value.split('\n').at(-1), /The tests pass now\./);
 });
