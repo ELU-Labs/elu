@@ -157,7 +157,8 @@ test('a session set to Full access while its turn works stays so once the turn l
   const kept = overloadClock.waits; overloadClock.waits = [300, 300, 300]; t.after(() => { overloadClock.waits = kept; });
   const hold = path.join(fs.realpathSync(os.tmpdir()), `elu-code-full-hold-${process.pid}-${Date.now()}`); fs.writeFileSync(hold, ''); t.after(() => fs.rmSync(hold, { force: true }));
   // The first launch is held, then ends with 529 Overloaded; the second asks through the relay.
-  const f = setup(t, { mode: 'relay', intent: 'answer', asks: [PUSH], overloaded: 1, hold, wait: 4, tells: true });
+  const f = setup(t, { mode: 'relay', intent: 'answer', asks: [PUSH], hold, wait: 4, tells: true });
+  const file = path.join(f.fake.dir, 'fake.json'); fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), overloaded: 1 }));
   const run = f.controller.ask('Ship it', null, { permissions: 'ask' });
   for (let at = Date.now(); !readTask(f.controller.repo, run.id).activeLog; await sleep(25)) assert.ok(Date.now() - at < 30000, 'the first launch started');
   await sleep(50);
