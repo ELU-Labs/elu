@@ -165,6 +165,29 @@ test('Changes: the line under the mouse shows a +, and one click on that + opens
   await until(() => v.lines().some(line => /✎ Round it to cents/.test(line)), 'the note under its line');
 });
 
+// A copy from Changes holds the lines as they read: never the cursor's mark beside a line, nor
+// the scrollbar's thumb at the right of a change too long for the pane.
+test('Changes: a drag or a triple click copies the lines without the cursor mark or the scrollbar', async t => {
+  const s = session(t);
+  fs.writeFileSync(path.join(s.worktree, 'lib/price.mjs'), file(NEW) + Array.from({ length: 40 }, (_, at) => `export const rate${at} = ${at};\n`).join(''));
+  const v = await view(t, s.repo), pane = v.changes, x0 = pane.aleft + 1, x1 = pane.aleft + pane.width - 2, y0 = pane.atop + 1, sgr = (b, x, y, up = false) => `\x1b[<${b};${x + 1};${y + 1}${up ? 'm' : 'M'}`;
+  const marked = () => v.lines().findIndex(line => /^[+▌]/.test(line)), first = marked();
+  // The cursor two rows down, onto a line, with its + beside it.
+  v.input.write('\x1b[B'); v.input.write('\x1b[B'); await until(() => marked() === first + 2, 'the cursor two rows down');
+  const lines = v.lines(), cursor = marked(), thumb = lines.findIndex(line => line.endsWith('┃')), own = at => lines[at].slice(1, -1).replace(/\s+$/, '');
+  assert.ok(thumb >= 0 && thumb < cursor, lines.join('\n'));
+  assert.match(lines[cursor], /^\+/, 'a + beside the line under the cursor');
+  // A drag from the thumb's row, at the pane's left, through the row under the cursor, at its right.
+  v.input.write(sgr(0, x0, y0 + thumb)); v.input.write(sgr(32, x1, y0 + cursor + 1)); v.input.write(sgr(0, x1, y0 + cursor + 1, true));
+  await until(() => v.current.selection.active && /Copied/.test(v.status()), 'the copy');
+  const copied = v.current.selection.text();
+  assert.equal(copied, lines.slice(thumb, cursor + 2).map((line, at) => own(thumb + at)).join('\n'));
+  assert.doesNotMatch(copied, /┃|▌/); assert.doesNotMatch(copied.split('\n')[cursor - thumb], /^\+/);
+  // Three clicks on the cursor's line copy that line alone.
+  for (let n = 0; n < 3; n++) { v.input.write(sgr(0, x0 + 10, y0 + cursor)); v.input.write(sgr(0, x0 + 10, y0 + cursor, true)); }
+  await until(() => v.current.selection.active && v.current.selection.text() === own(cursor), 'the row copied').catch(error => { throw new Error(`${error.message}\n${JSON.stringify(v.current.selection.text())}`); });
+});
+
 test('Changes: at 80 columns in colour, under a Task that waits for approval, the row under it says the note was sent', async t => {
   const s = session(t, { colour: true });
   proposeTask(s.repo, '1', { title: 'Uppercase coupons', description: 'One file changes.', goal: 'Codes compare equal whatever their case.', objectives: ['It works'], priority: 'medium', severity: 'low' });

@@ -4121,6 +4121,25 @@ test('a message sent while Claude Code works goes to its turn: the chat says whe
   assert.equal(task().runs.length, 1, 'one turn');
 });
 
+// ELU starts a session again by itself once its turn ended: a job of it ended, a bot's review
+// came, keep going. The status line said the last turn answered for the whole of the new one;
+// it now says what the session does.
+test('once ELU starts a session again by itself, the status line no longer says its last turn answered', { timeout: 40000 }, async t => {
+  const p = setup(t, 'answer'), hold = path.join(p.parent, 'hold'), fake = path.join(p.dir, 'fake.json');
+  const v = await view(t, { repo: p.repo }), panels = v.current.panels, status = () => panels.status.getText(), task = () => projectSnapshot(p.repo).tasks[0];
+  await send(v, 'Where is coupon normalization?');
+  await until(() => task()?.state === 'answered' && /› Opus answered/.test(status()), 'the status line says it answered');
+  // The next turn waits while hold is there, so it is seen at work.
+  fs.writeFileSync(hold, ''); fs.writeFileSync(fake, JSON.stringify({ ...JSON.parse(fs.readFileSync(fake, 'utf8')), hold }));
+  try {
+    enqueue(p.root, 'ELU: a job of this session ended.', { continuationTaskId: task().id, priority: 0, byElu: true });
+    await until(() => task().state === 'running', 'the turn ELU started');
+    await until(() => !/answered/.test(status()), 'the line no longer says it answered').catch(error => { throw new Error(`${error.message}\nThe status: ${status()}`); });
+    assert.equal(task().state, 'running'); assert.doesNotMatch(status(), /›/);
+  } finally { fs.rmSync(hold, { force: true }); }
+  await until(() => task().state === 'answered', 'that turn ends');
+});
+
 // The owner's report: the model sat in one long command, his message read "Sent to the running
 // turn", and nothing read it until the command ended. It waits, and the chat says so; Enter
 // sends it now with Claude Code's own interrupt, and the same turn goes on with it.
