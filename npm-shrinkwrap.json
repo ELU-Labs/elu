@@ -13,7 +13,8 @@
         "linux"
       ],
       "dependencies": {
-        "blessed": "0.1.81"
+        "blessed": "0.1.81",
+        "blind-relay": "1.6.3"
       },
       "bin": {
         "elu": "bin/elu.cjs"
@@ -25,7 +26,7 @@
         "node": ">=22"
       },
       "optionalDependencies": {
-        "blind-relay": "1.6.1",
+        "blind-relay": "1.6.3",
         "hyperdht": "6.37.0",
         "hyperswarm": "4.17.2"
       }
@@ -337,9 +338,9 @@
       }
     },
     "node_modules/blind-relay": {
-      "version": "1.6.1",
-      "resolved": "https://registry.npmjs.org/blind-relay/-/blind-relay-1.6.1.tgz",
-      "integrity": "sha512-38YmKCl/m9NcTkwueBbcGIt9Zx3IT/Q9Nsluu6C5Gur6PqfE0zWPhPwCzia1hri/g0ICYxrqkgLtEaoWD5WeSQ==",
+      "version": "1.6.3",
+      "resolved": "https://registry.npmjs.org/blind-relay/-/blind-relay-1.6.3.tgz",
+      "integrity": "sha512-landFLe+ABalR6U5yfRaD3ut/0P0LkF379LqQkhTw7twf5JvADPtUle9Kr1tr7JwpJ2OIvRn3vojYe4IXL8F4g==",
       "license": "Apache-2.0",
       "optional": true,
       "dependencies": {
