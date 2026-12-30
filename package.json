@@ -62,7 +62,7 @@
     "blessed": "0.1.81"
   },
   "optionalDependencies": {
-    "blind-relay": "1.6.1",
+    "blind-relay": "1.6.3",
     "hyperdht": "6.37.0",
     "hyperswarm": "4.17.2"
   },
